@@ -10,7 +10,7 @@ Raw spark metadata JSON for every run is kept outside the repository in
 - Paper 1.21.11 build 132, Java 25 (OpenJDK 25.0.5.1), `-Xms1G -Xmx2G`.
 - One world, offline mode, no other players; ViaVersion/ViaBackwards present
   so mineflayer bots (client 1.21.8) can join.
-- ProtocolLib 5.5.0-SNAPSHOT, spark, WorldGuard 7.0.17 (Modrinth), WorldEdit.
+- packetevents 2.14.0, spark, WorldGuard 7.0.17 (Modrinth), WorldEdit.
 - Same server, same JVM flags, same config files and world for both jars.
 - Warm-up: 180 s after load setup, then one spark profiler run
   (`/spark profiler start --timeout N`).

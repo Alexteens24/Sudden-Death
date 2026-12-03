@@ -1,7 +1,7 @@
 name: SuddenDeath
 version: '${version}'
 main: org.nguyendevs.suddendeath.SuddenDeath
-depend: [ProtocolLib]
+depend: [packetevents]
 softdepend: [WorldGuard, SkinsRestorer, Lands, SuperiorSkyblock2, GriefPrevention, SimpleClaimSystem, xclaim]
 api-version: '1.21.11'
 commands:

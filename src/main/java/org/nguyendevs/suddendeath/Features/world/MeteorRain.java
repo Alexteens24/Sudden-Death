@@ -1,10 +1,11 @@
 package org.nguyendevs.suddendeath.Features.world;
 
-import com.comphenix.protocol.PacketType;
-import com.comphenix.protocol.ProtocolLibrary;
-import com.comphenix.protocol.events.PacketContainer;
-import com.comphenix.protocol.wrappers.BlockPosition;
-import com.comphenix.protocol.wrappers.WrappedBlockData;
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.protocol.world.states.WrappedBlockState;
+import com.github.retrooper.packetevents.util.Vector3i;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockChange;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerMultiBlockChange;
+import io.github.retrooper.packetevents.util.SpigotConversionUtil;
 import org.bukkit.*;
 import org.bukkit.block.Block;
 import org.bukkit.entity.ArmorStand;
@@ -175,27 +176,24 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             return;
         if (phantomBlockTracking.isEmpty())
             return;
-        WrappedBlockData air = WrappedBlockData.createData(Material.AIR.createBlockData());
-        PacketContainer packet = new PacketContainer(PacketType.Play.Server.BLOCK_CHANGE);
+        WrappedBlockState air = SpigotConversionUtil.fromBukkitBlockData(Material.AIR.createBlockData());
         for (Player player : world.getPlayers()) {
             for (Long packed : phantomBlockTracking.keySet()) {
-                sendBlockChange(player,
-                        new BlockPosition(unpackX(packed), unpackY(packed), unpackZ(packed)), air, packet);
+                sendBlockChange(player, unpackX(packed), unpackY(packed), unpackZ(packed), air);
             }
         }
         phantomBlockTracking.clear();
     }
 
-    private void sendBlockChange(Player player, BlockPosition pos, WrappedBlockData data, PacketContainer packet) {
+    private void sendBlockChange(Player player, int x, int y, int z, WrappedBlockState state) {
         try {
-            packet.getBlockPositionModifier().write(0, pos);
-            packet.getBlockData().write(0, data);
-            ProtocolLibrary.getProtocolManager().sendServerPacket(player, packet, false);
+            PacketEvents.getAPI().getPlayerManager().sendPacket(player,
+                    new WrapperPlayServerBlockChange(new Vector3i(x, y, z), state));
         } catch (Exception ignored) {
         }
     }
 
-    private void sendBlockBatch(Player player, Map<Long, WrappedBlockData> updates) {
+    private void sendBlockBatch(Player player, Map<Long, WrappedBlockState> updates) {
         if (updates.isEmpty())
             return;
         if (!multiBlockSupported) {
@@ -204,7 +202,7 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         }
         try {
             Map<Long, SectionUpdate> sections = new HashMap<>();
-            for (Map.Entry<Long, WrappedBlockData> entry : updates.entrySet()) {
+            for (Map.Entry<Long, WrappedBlockState> entry : updates.entrySet()) {
                 long key = entry.getKey();
                 int x = unpackX(key);
                 int y = unpackY(key);
@@ -214,12 +212,10 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                         .add(x & 15, y & 15, z & 15, entry.getValue());
             }
             for (SectionUpdate section : sections.values()) {
-                PacketContainer packet = new PacketContainer(PacketType.Play.Server.MULTI_BLOCK_CHANGE);
-                packet.getSectionPositions().write(0,
-                        new BlockPosition(section.sectionX << 4, section.sectionY << 4, section.sectionZ << 4));
-                packet.getShortArrays().write(0, section.trimmedPositions());
-                packet.getBlockDataArrays().write(0, section.trimmedData());
-                ProtocolLibrary.getProtocolManager().sendServerPacket(player, packet, false);
+                PacketEvents.getAPI().getPlayerManager().sendPacket(player,
+                        new WrapperPlayServerMultiBlockChange(
+                                new Vector3i(section.sectionX, section.sectionY, section.sectionZ), true,
+                                section.trimmedBlocks()));
             }
         } catch (Throwable failure) {
             multiBlockSupported = false;
@@ -229,12 +225,10 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         }
     }
 
-    private void sendBlockUpdatesIndividually(Player player, Map<Long, WrappedBlockData> updates) {
-        PacketContainer packet = new PacketContainer(PacketType.Play.Server.BLOCK_CHANGE);
-        for (Map.Entry<Long, WrappedBlockData> entry : updates.entrySet()) {
+    private void sendBlockUpdatesIndividually(Player player, Map<Long, WrappedBlockState> updates) {
+        for (Map.Entry<Long, WrappedBlockState> entry : updates.entrySet()) {
             long key = entry.getKey();
-            sendBlockChange(player,
-                    new BlockPosition(unpackX(key), unpackY(key), unpackZ(key)), entry.getValue(), packet);
+            sendBlockChange(player, unpackX(key), unpackY(key), unpackZ(key), entry.getValue());
         }
     }
 
@@ -242,8 +236,8 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         final int sectionX;
         final int sectionY;
         final int sectionZ;
-        private short[] positions = new short[16];
-        private WrappedBlockData[] data = new WrappedBlockData[16];
+        private WrapperPlayServerMultiBlockChange.EncodedBlock[] blocks =
+                new WrapperPlayServerMultiBlockChange.EncodedBlock[16];
         private int size;
 
         SectionUpdate(int sectionX, int sectionY, int sectionZ) {
@@ -252,22 +246,16 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             this.sectionZ = sectionZ;
         }
 
-        void add(int relX, int relY, int relZ, WrappedBlockData blockData) {
-            if (size == positions.length) {
-                positions = Arrays.copyOf(positions, size * 2);
-                data = Arrays.copyOf(data, size * 2);
+        void add(int relX, int relY, int relZ, WrappedBlockState blockState) {
+            if (size == blocks.length) {
+                blocks = Arrays.copyOf(blocks, size * 2);
             }
-            positions[size] = (short) ((relY << 8) | (relZ << 4) | relX);
-            data[size] = blockData;
+            blocks[size] = new WrapperPlayServerMultiBlockChange.EncodedBlock(blockState, relX, relY, relZ);
             size++;
         }
 
-        short[] trimmedPositions() {
-            return size == positions.length ? positions : Arrays.copyOf(positions, size);
-        }
-
-        WrappedBlockData[] trimmedData() {
-            return size == data.length ? data : Arrays.copyOf(data, size);
+        WrapperPlayServerMultiBlockChange.EncodedBlock[] trimmedBlocks() {
+            return size == blocks.length ? blocks : Arrays.copyOf(blocks, size);
         }
     }
 
@@ -400,9 +388,9 @@ public class MeteorRain extends WorldEventHandler implements Listener {
 
         private static class MeteorVoxel {
             final Vector offset;
-            final WrappedBlockData data;
+            final WrappedBlockState data;
 
-            MeteorVoxel(Vector offset, WrappedBlockData data) {
+            MeteorVoxel(Vector offset, WrappedBlockState data) {
                 this.offset = offset;
                 this.data = data;
             }
@@ -640,14 +628,14 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             int baseX = currentLocation.getBlockX();
             int baseY = currentLocation.getBlockY();
             int baseZ = currentLocation.getBlockZ();
-            Map<Long, WrappedBlockData> currentBlocks = new HashMap<>(meteorVoxels.size() * 2);
+            Map<Long, WrappedBlockState> currentBlocks = new HashMap<>(meteorVoxels.size() * 2);
             for (MeteorVoxel voxel : meteorVoxels) {
                 currentBlocks.put(packBlockPos(baseX + voxel.offset.getBlockX(),
                         baseY + voxel.offset.getBlockY(),
                         baseZ + voxel.offset.getBlockZ()), voxel.data);
             }
 
-            WrappedBlockData air = WrappedBlockData.createData(Material.AIR.createBlockData());
+            WrappedBlockState air = SpigotConversionUtil.fromBukkitBlockData(Material.AIR.createBlockData());
 
             for (Player player : world.getPlayers()) {
                 if (!inHorizontalRange(player, currentLocation))
@@ -655,7 +643,7 @@ public class MeteorRain extends WorldEventHandler implements Listener {
 
                 UUID playerId = player.getUniqueId();
                 Set<Long> lastSent = lastSentPerPlayer.computeIfAbsent(playerId, k -> new HashSet<>());
-                Map<Long, WrappedBlockData> updates = new HashMap<>();
+                Map<Long, WrappedBlockState> updates = new HashMap<>();
 
                 for (Long oldPos : lastSent) {
                     if (!currentBlocks.containsKey(oldPos)) {
@@ -663,7 +651,7 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                         removePhantomBlockTracking(oldPos, playerId);
                     }
                 }
-                for (Map.Entry<Long, WrappedBlockData> entry : currentBlocks.entrySet()) {
+                for (Map.Entry<Long, WrappedBlockState> entry : currentBlocks.entrySet()) {
                     if (!lastSent.contains(entry.getKey())) {
                         updates.put(entry.getKey(), entry.getValue());
                         addPhantomBlockTracking(entry.getKey(), playerId);
@@ -690,12 +678,12 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         }
 
         private void clearAllFakeBlocks() {
-            WrappedBlockData air = WrappedBlockData.createData(Material.AIR.createBlockData());
+            WrappedBlockState air = SpigotConversionUtil.fromBukkitBlockData(Material.AIR.createBlockData());
             for (Map.Entry<UUID, Set<Long>> entry : lastSentPerPlayer.entrySet()) {
                 Player player = Bukkit.getPlayer(entry.getKey());
                 if (player == null || !player.isOnline())
                     continue;
-                Map<Long, WrappedBlockData> updates = new HashMap<>();
+                Map<Long, WrappedBlockState> updates = new HashMap<>();
                 for (Long pos : entry.getValue()) {
                     updates.put(pos, air);
                     removePhantomBlockTracking(pos, entry.getKey());
@@ -1410,8 +1398,8 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                         double noise = (random.nextDouble() * 2 - 1) * 0.12;
                         if (nx * nx + ny * ny + nz * nz <= 1.0 + noise && random.nextDouble() < 0.85) {
                             voxels.add(new MeteorVoxel(new Vector(x, y, z),
-                                    WrappedBlockData
-                                            .createData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
+                                    SpigotConversionUtil
+                                            .fromBukkitBlockData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
                                                     .createBlockData())));
                         }
                     }
@@ -1434,8 +1422,8 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                         double noise = (random.nextDouble() * 2 - 1) * 0.1;
                         if (nx * nx + ny * ny + nz * nz <= 1.0 + noise && random.nextDouble() < 0.82) {
                             voxels.add(new MeteorVoxel(new Vector(x, y, z),
-                                    WrappedBlockData
-                                            .createData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
+                                    SpigotConversionUtil
+                                            .fromBukkitBlockData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
                                                     .createBlockData())));
                         }
                     }
@@ -1467,8 +1455,8 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                             double noise = (random.nextDouble() * 2 - 1) * 0.25;
                             if (nx * nx + ny * ny + nz * nz <= 1.0 + noise && random.nextDouble() < 0.75) {
                                 voxels.add(new MeteorVoxel(new Vector(x, y, z),
-                                        WrappedBlockData
-                                                .createData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
+                                        SpigotConversionUtil
+                                                .fromBukkitBlockData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
                                                         .createBlockData())));
                             }
                         }
@@ -1491,8 +1479,8 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                         double nx = x / rx, ny = y / ry, nz = z / rz;
                         if (nx * nx + ny * ny + nz * nz <= 1.0 && random.nextDouble() < 0.88) {
                             voxels.add(new MeteorVoxel(new Vector(x, y, z),
-                                    WrappedBlockData
-                                            .createData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
+                                    SpigotConversionUtil
+                                            .fromBukkitBlockData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
                                                     .createBlockData())));
                         }
                     }
@@ -1506,8 +1494,8 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                     for (int y = (int) -tailRadius; y <= tailRadius; y++) {
                         if (Math.sqrt(x * x + y * y) <= tailRadius && random.nextDouble() < 0.4 * tailFactor) {
                             voxels.add(new MeteorVoxel(new Vector(x, y, maxZ + t),
-                                    WrappedBlockData
-                                            .createData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
+                                    SpigotConversionUtil
+                                            .fromBukkitBlockData(METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
                                                     .createBlockData())));
                         }
                     }
@@ -1537,7 +1525,7 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                             for (int z = (int) -radius; z <= radius; z++) {
                                 if (Math.sqrt(x * x + y * y + z * z) <= radius && random.nextDouble() < 0.7) {
                                     voxels.add(new MeteorVoxel(basePos.clone().add(new Vector(x, y, z)),
-                                            WrappedBlockData.createData(
+                                            SpigotConversionUtil.fromBukkitBlockData(
                                                     METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)]
                                                             .createBlockData())));
                                 }

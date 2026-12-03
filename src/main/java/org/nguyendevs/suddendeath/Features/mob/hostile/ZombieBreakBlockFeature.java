@@ -1,10 +1,8 @@
 package org.nguyendevs.suddendeath.Features.mob.hostile;
 
-import com.comphenix.protocol.PacketType;
-import com.comphenix.protocol.ProtocolLibrary;
-import com.comphenix.protocol.ProtocolManager;
-import com.comphenix.protocol.events.PacketContainer;
-import com.comphenix.protocol.wrappers.BlockPosition;
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.util.Vector3i;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBlockBreakAnimation;
 import org.bukkit.*;
 import org.bukkit.block.Block;
 import org.bukkit.block.BlockFace;
@@ -473,15 +471,12 @@ public class ZombieBreakBlockFeature extends AbstractFeature {
 
     private void sendBreakAnimation(int id, Block b, int stage) {
         try {
-            ProtocolManager protocolManager = ProtocolLibrary.getProtocolManager();
-            PacketContainer packet = protocolManager.createPacket(PacketType.Play.Server.BLOCK_BREAK_ANIMATION);
-            packet.getIntegers().write(0, id);
-            packet.getBlockPositionModifier().write(0, new BlockPosition(b.getX(), b.getY(), b.getZ()));
-            packet.getIntegers().write(1, stage);
+            WrapperPlayServerBlockBreakAnimation packet = new WrapperPlayServerBlockBreakAnimation(
+                    id, new Vector3i(b.getX(), b.getY(), b.getZ()), (byte) stage);
             for (Player nearbyPlayer : b.getWorld().getPlayers()) {
                 if (nearbyPlayer.isOnline() &&
                         nearbyPlayer.getLocation().distanceSquared(b.getLocation()) <= 1024) {
-                    protocolManager.sendServerPacket(nearbyPlayer, packet);
+                    PacketEvents.getAPI().getPlayerManager().sendPacket(nearbyPlayer, packet);
                 }
             }
         } catch (Exception ignored) {

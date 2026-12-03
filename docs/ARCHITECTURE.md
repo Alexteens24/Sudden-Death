@@ -5,8 +5,8 @@ same user-facing features and on-disk config layout while moving hot paths onto
 a small set of shared services.
 
 Compatibility: built against the Paper 1.21.11 API (`api-version: '1.21.11'`),
-Java 21+. ProtocolLib must include 1.21.11 support (5.4.0 is too old; a
-5.5.0-SNAPSHOT dev build is required). WorldGuard remains optional.
+Java 21+. PacketEvents 2.14.0+ must be installed on the server (plugin
+dependency, not shaded). WorldGuard remains optional.
 
 ## Package overview (new code)
 

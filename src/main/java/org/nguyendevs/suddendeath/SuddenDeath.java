@@ -1,7 +1,6 @@
 package org.nguyendevs.suddendeath;
 
-import com.comphenix.protocol.ProtocolLibrary;
-import com.comphenix.protocol.ProtocolManager;
+import com.github.retrooper.packetevents.PacketEvents;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -66,9 +65,8 @@ public class SuddenDeath extends JavaPlugin {
     @Override
     public void onEnable() {
         try {
-            ProtocolManager protocolManager = ProtocolLibrary.getProtocolManager();
-            if (protocolManager == null) {
-                throw new IllegalStateException("ProtocolLib is required but not found");
+            if (PacketEvents.getAPI() == null) {
+                throw new IllegalStateException("PacketEvents is required but not found");
             }
 
             MigrationService.migrate(getDataFolder(), getLogger());
