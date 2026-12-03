@@ -7,9 +7,9 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
 
 import java.util.logging.Level;
 
@@ -35,26 +35,29 @@ public class FallStunFeature extends AbstractFeature {
             Location loc = player.getLocation().clone();
             World world = player.getWorld();
 
-            new BukkitRunnable() {
-                double ticks = 0;
+            EffectQueue queue = plugin.getEffectQueue();
+            if (queue == null) {
+                return;
+            }
 
-                @Override
-                public void run() {
-                    try {
-                        ticks += 0.25;
-                        for (double j = 0; j < Math.PI * 2; j += Math.PI / 16) {
-                            loc.getWorld().spawnParticle(Particle.BLOCK,
-                                    loc.clone().add(Math.cos(j) * ticks, 0.1, Math.sin(j) * ticks),
-                                    0, Material.DIRT.createBlockData());
-                        }
-                        world.playSound(loc, Sound.BLOCK_GRAVEL_BREAK, 2.0f, 2.0f);
-                        if (ticks >= 2) cancel();
-                    } catch (Exception e) {
-                        plugin.getLogger().log(Level.WARNING, "Error in FallStunFeature particle task", e);
-                        cancel();
+            double[] ticks = { 0 };
+            queue.schedule(1, 20, handle -> {
+                try {
+                    ticks[0] += 0.25;
+                    for (double j = 0; j < Math.PI * 2; j += Math.PI / 16) {
+                        loc.getWorld().spawnParticle(Particle.BLOCK,
+                                loc.clone().add(Math.cos(j) * ticks[0], 0.1, Math.sin(j) * ticks[0]),
+                                0, Material.DIRT.createBlockData());
                     }
+                    world.playSound(loc, Sound.BLOCK_GRAVEL_BREAK, 2.0f, 2.0f);
+                    if (ticks[0] >= 2) {
+                        handle.cancel();
+                    }
+                } catch (Exception e) {
+                    plugin.getLogger().log(Level.WARNING, "Error in FallStunFeature particle task", e);
+                    handle.cancel();
                 }
-            }.runTaskTimer(plugin, 0, 1);
+            });
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error in FallStunFeature.onEntityDamage", e);
         }

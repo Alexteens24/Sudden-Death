@@ -66,7 +66,7 @@ public class WorldGuardOn implements WGPlugin {
 			throw new IllegalArgumentException("Location cannot be null");
 		}
 		try {
-			ApplicableRegionSet regions = getApplicableRegion(location);
+			ApplicableRegionSet regions = queryRegions(location);
 			return regions.queryState(null, Flags.PVP) != StateFlag.State.DENY;
 		} catch (Exception e) {
 			SuddenDeath.getInstance().getLogger().log(Level.WARNING,
@@ -92,7 +92,7 @@ public class WorldGuardOn implements WGPlugin {
 			return customFlag == CustomFlag.SDS_EFFECT;
 		}
 		try {
-			ApplicableRegionSet regions = getApplicableRegion(player.getLocation());
+			ApplicableRegionSet regions = queryRegions(player.getLocation());
 			StateFlag flag = customFlags.get(flagPath);
 
 			if (flag == null) {
@@ -130,7 +130,7 @@ public class WorldGuardOn implements WGPlugin {
 			return customFlag == CustomFlag.SDS_EFFECT;
 		}
 		try {
-			ApplicableRegionSet regions = getApplicableRegion(location);
+			ApplicableRegionSet regions = queryRegions(location);
 			StateFlag flag = customFlags.get(flagPath);
 			if (flag == null) {
 				if (!failedFlags.contains(flagPath)) {
@@ -141,12 +141,8 @@ public class WorldGuardOn implements WGPlugin {
 				return customFlag == CustomFlag.SDS_EFFECT;
 			}
 			StateFlag.State state = regions.queryState(null, flag);
-
-			if (state != null) {
-				return state == StateFlag.State.ALLOW;
-			}
-
-			return customFlag == CustomFlag.SDS_EFFECT;
+			return state == null ? customFlag == CustomFlag.SDS_EFFECT
+					: state == StateFlag.State.ALLOW;
 		} catch (Exception e) {
 			SuddenDeath.getInstance().getLogger().log(Level.WARNING,
 					"Error checking flag " + flagPath + " at location: " + location, e);
@@ -154,7 +150,7 @@ public class WorldGuardOn implements WGPlugin {
 		}
 	}
 
-	private ApplicableRegionSet getApplicableRegion(Location location) {
+	private ApplicableRegionSet queryRegions(Location location) {
 		try {
 			return worldGuard.getPlatform().getRegionContainer()
 					.createQuery()

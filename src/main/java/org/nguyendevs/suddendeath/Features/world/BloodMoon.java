@@ -22,8 +22,10 @@ import java.util.logging.Level;
 public class BloodMoon extends WorldEventHandler {
 
 	private static final Random RANDOM = new Random();
+	private static final int BUFF_DURATION_TICKS = 200;
 
 	private final Set<UUID> markedPlayers = ConcurrentHashMap.newKeySet();
+	private final Set<UUID> buffedMonsters = ConcurrentHashMap.newKeySet();
 
 	private static final Material[] CRATER_BLOCKS = {
 			Material.MAGMA_BLOCK, Material.BLACKSTONE, Material.COBBLED_DEEPSLATE,
@@ -70,9 +72,35 @@ public class BloodMoon extends WorldEventHandler {
 					continue;
 				player.addPotionEffect(new PotionEffect(PotionEffectType.NAUSEA, 120, 0, false, false, false));
 			}
+			refreshBuffedMonsters();
 		} catch (Exception e) {
 			SuddenDeath.getInstance().getLogger().log(Level.SEVERE,
 					"Error running Blood Moon debuff task in world: " + getWorld().getName(), e);
+		}
+	}
+
+	private void applyMonsterBuffs(LivingEntity entity) {
+		int baseSpeed = (int) Feature.BLOOD_MOON.getDouble("speed") - 1;
+		int strength = (int) Feature.BLOOD_MOON.getDouble("increase-damage") - 1;
+		int resistance = (int) Feature.BLOOD_MOON.getDouble("damage-resistance") - 1;
+		int entitySpeed = (entity instanceof Creeper) ? baseSpeed + 1 : baseSpeed;
+
+		entity.addPotionEffect(
+				new PotionEffect(PotionEffectType.SPEED, BUFF_DURATION_TICKS, entitySpeed, false, false, false));
+		entity.addPotionEffect(
+				new PotionEffect(PotionEffectType.STRENGTH, BUFF_DURATION_TICKS, strength, false, false, false));
+		entity.addPotionEffect(
+				new PotionEffect(PotionEffectType.RESISTANCE, BUFF_DURATION_TICKS, resistance, false, false, false));
+	}
+
+	private void refreshBuffedMonsters() {
+		for (UUID id : buffedMonsters) {
+			Entity entity = Bukkit.getEntity(id);
+			if (!(entity instanceof LivingEntity living) || living.isDead() || !living.isValid()) {
+				buffedMonsters.remove(id);
+				continue;
+			}
+			applyMonsterBuffs(living);
 		}
 	}
 
@@ -87,17 +115,8 @@ public class BloodMoon extends WorldEventHandler {
 					.isFlagAllowedAtLocation(entity.getLocation(), CustomFlag.SDS_EVENT))
 				return;
 
-			int baseSpeed = (int) Feature.BLOOD_MOON.getDouble("speed") - 1;
-			int strength = (int) Feature.BLOOD_MOON.getDouble("increase-damage") - 1;
-			int resistance = (int) Feature.BLOOD_MOON.getDouble("damage-resistance") - 1;
-			int entitySpeed = (entity instanceof Creeper) ? baseSpeed + 1 : baseSpeed;
-
-			entity.addPotionEffect(
-					new PotionEffect(PotionEffectType.SPEED, Integer.MAX_VALUE, entitySpeed, false, false, false));
-			entity.addPotionEffect(
-					new PotionEffect(PotionEffectType.STRENGTH, Integer.MAX_VALUE, strength, false, false, false));
-			entity.addPotionEffect(
-					new PotionEffect(PotionEffectType.RESISTANCE, Integer.MAX_VALUE, resistance, false, false, false));
+			buffedMonsters.add(entity.getUniqueId());
+			applyMonsterBuffs(entity);
 
 			if (entity instanceof Zombie zombie)
 				applyBonusZombieTool(zombie);
@@ -268,11 +287,24 @@ public class BloodMoon extends WorldEventHandler {
 		}
 	}
 
+	private void clearBuffedMonsters() {
+		for (UUID id : buffedMonsters) {
+			Entity entity = Bukkit.getEntity(id);
+			if (entity instanceof LivingEntity living) {
+				living.removePotionEffect(PotionEffectType.SPEED);
+				living.removePotionEffect(PotionEffectType.STRENGTH);
+				living.removePotionEffect(PotionEffectType.RESISTANCE);
+			}
+		}
+		buffedMonsters.clear();
+	}
+
 	@Override
 	public void close() {
 		super.close();
 		try {
 			markedPlayers.clear();
+			clearBuffedMonsters();
 			for (Player player : getWorld().getPlayers()) {
 				player.removePotionEffect(PotionEffectType.NAUSEA);
 			}

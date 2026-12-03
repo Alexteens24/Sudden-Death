@@ -17,14 +17,16 @@ import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 
-import java.util.HashSet;
-import java.util.Set;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 public class PhysicEnderPearlFeature extends AbstractFeature {
 
-    private final Set<UUID> allowed = new HashSet<>();
+    private static final long ALLOWED_TTL_MS = 60_000L;
+
+    private final Map<UUID, Long> allowed = new ConcurrentHashMap<>();
     private NamespacedKey bounces;
 
     @Override
@@ -35,6 +37,12 @@ public class PhysicEnderPearlFeature extends AbstractFeature {
     @Override
     protected void onEnable() {
         this.bounces = new NamespacedKey(plugin, "bounces");
+        registerTicker(100, this::pruneAllowed);
+    }
+
+    private void pruneAllowed() {
+        long cutoff = System.currentTimeMillis() - ALLOWED_TTL_MS;
+        allowed.entrySet().removeIf(entry -> entry.getValue() < cutoff);
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -42,7 +50,7 @@ public class PhysicEnderPearlFeature extends AbstractFeature {
         try {
             if (event.getCause() != PlayerTeleportEvent.TeleportCause.ENDER_PEARL) return;
             Player player = event.getPlayer();
-            if (!allowed.remove(player.getUniqueId())) {
+            if (allowed.remove(player.getUniqueId()) == null) {
                 event.setCancelled(true);
                 return;
             }
@@ -62,7 +70,7 @@ public class PhysicEnderPearlFeature extends AbstractFeature {
             if (!(event.getEntity().getShooter() instanceof Player player)) return;
 
             if (!Feature.PHYSIC_ENDER_PEARL.isEnabled(player.getWorld())) {
-                allowed.add(player.getUniqueId());
+                allowed.put(player.getUniqueId(), System.currentTimeMillis());
                 int overLimit = (int) Feature.PHYSIC_ENDER_PEARL.getDouble("max-bounces") + 1;
                 event.getEntity().getPersistentDataContainer().set(bounces, PersistentDataType.INTEGER, overLimit);
             } else {
@@ -139,7 +147,7 @@ public class PhysicEnderPearlFeature extends AbstractFeature {
 
     private void allowShooter(EnderPearl pearl) {
         if (pearl.getShooter() instanceof Player player) {
-            allowed.add(player.getUniqueId());
+            allowed.put(player.getUniqueId(), System.currentTimeMillis());
         }
     }
 }

@@ -4,7 +4,6 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
-import org.apache.commons.lang3.Validate;
 import org.bukkit.Bukkit;
 import org.bukkit.Sound;
 import org.bukkit.command.Command;
@@ -23,7 +22,11 @@ import org.nguyendevs.suddendeath.SuddenDeath;
 import org.nguyendevs.suddendeath.Utils.CustomItem;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
+import java.util.List;
+import java.util.Map;
 import java.util.logging.Level;
 
 public class SuddenDeathStatusCommand implements CommandExecutor {
@@ -118,6 +121,11 @@ public class SuddenDeathStatusCommand implements CommandExecutor {
                         return true;
                     handleGive(sender, args);
                 }
+                case "debug" -> {
+                    if (!requirePermission(sender, PERMISSION_ADMIN))
+                        return true;
+                    handleDebug(sender, args);
+                }
                 default -> {
                     msg(sender, Utils.msg("prefix") + " " + "&cUnknown command. Use /sds help for a list of commands.");
                     if (sender instanceof Player p)
@@ -142,6 +150,7 @@ public class SuddenDeathStatusCommand implements CommandExecutor {
         if (sender.hasPermission(PERMISSION_ADMIN)) {
             sender.sendMessage(color("&d/sds admin &fopens the admin GUI."));
             sender.sendMessage(color("&d/sds clean &fremoves all negative effects (Bleeding...)."));
+            sender.sendMessage(color("&d/sds debug <timings|hooks|counts> &fshows plugin internals."));
             sender.sendMessage(color("&d/sds give <item> (player) (amount) &fgives a player an item."));
             sender.sendMessage(color("&d/sds help &fdisplays the help page."));
             sender.sendMessage(color("&d/sds itemlist &fdisplays the item list."));
@@ -158,6 +167,37 @@ public class SuddenDeathStatusCommand implements CommandExecutor {
         }
         if (sender instanceof Player p)
             sound(p, Sound.BLOCK_RESPAWN_ANCHOR_CHARGE, 1.5f);
+    }
+
+    private void handleDebug(CommandSender sender, String[] args) {
+        if (args.length < 2) {
+            msg(sender, Utils.msg("prefix") + " " + "&cUsage: /sds debug <timings|hooks|counts>");
+            return;
+        }
+        SuddenDeath plugin = SuddenDeath.getInstance();
+        switch (args[1].toLowerCase()) {
+            case "timings" -> {
+                msg(sender, "&dTickDirector tickers by period:");
+                Map<Integer, Integer> counts = plugin.getTickDirector().registrationCounts();
+                if (counts.isEmpty()) {
+                    msg(sender, " &7- &fnone");
+                } else {
+                    counts.forEach((period, amount) -> msg(sender, " &7- &e" + period + "t&7: &f" + amount));
+                }
+            }
+            case "hooks" -> {
+                List<String> hooks = plugin.getClaimManager().activeHooks();
+                msg(sender, "&dClaim hooks: &f" + (hooks.isEmpty() ? "none" : String.join(", ", hooks)));
+            }
+            case "counts" -> {
+                EntityRegistry registry = plugin.getEntityRegistry();
+                EffectQueue queue = plugin.getEffectQueue();
+                msg(sender, "&dTracked entities: &f" + (registry == null ? 0 : registry.totalTracked()));
+                msg(sender, "&dActive effects: &f" + (queue == null ? 0 : queue.size()));
+                msg(sender, "&dCrafter sessions: &f" + CrafterInventory.activeSessionCount());
+            }
+            default -> msg(sender, Utils.msg("prefix") + " " + "&cUsage: /sds debug <timings|hooks|counts>");
+        }
     }
 
     private void handleClean(CommandSender sender, String[] args) {
@@ -199,7 +239,9 @@ public class SuddenDeathStatusCommand implements CommandExecutor {
         String featureKey = args[1].toUpperCase().replace("-", "_");
         try {
             Feature feature = Feature.valueOf(featureKey);
-            Validate.isTrue(feature.isEvent(), "Specified feature is not an event.");
+            if (!feature.isEvent()) {
+                throw new IllegalArgumentException("Specified feature is not an event.");
+            }
 
             player.getWorld().setTime(14000);
             SuddenDeath.getInstance().getEventManager()
@@ -239,7 +281,9 @@ public class SuddenDeathStatusCommand implements CommandExecutor {
         String featureKey = args[1].toUpperCase().replace("-", "_");
         try {
             Feature feature = Feature.valueOf(featureKey);
-            Validate.isTrue(feature.isEvent(), "Specified feature is not an event.");
+            if (!feature.isEvent()) {
+                throw new IllegalArgumentException("Specified feature is not an event.");
+            }
 
             player.getWorld().setTime(6000);
             player.getWorld().setStorm(false);

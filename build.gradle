@@ -3,17 +3,12 @@ plugins {
 }
 
 group = 'org.NguyenDevs'
-version = '2.3.2'
+version = '3.0.0-alpha.4'
 
 repositories {
     mavenCentral()
     maven {
-        name = "spigotmc-repo"
-        url = "https://hub.spigotmc.org/nexus/content/repositories/snapshots/"
-    }
-    maven {
-        name = "sonatype"
-        url = "https://oss.sonatype.org/content/groups/public/"
+        url = 'https://repo.papermc.io/repository/maven-public/'
     }
     maven {
         url = 'https://repo.extendedclip.com/content/repositories/placeholderapi/'
@@ -21,7 +16,6 @@ repositories {
     maven {
         url = "https://maven.enginehub.org/repo/"
     }
-
     maven {
         url = "https://repo.dmulloy2.net/repository/public/"
     }
@@ -32,16 +26,16 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.mojang:authlib:3.11.50'
     compileOnly 'net.skinsrestorer:skinsrestorer-api:15.0.14'
     compileOnly 'net.dmulloy2:ProtocolLib:5.4.0'
     compileOnly 'com.sk89q.worldguard:worldguard-bukkit:7.0.9'
-    implementation 'org.apache.commons:commons-lang3:3.18.0'
-    compileOnly "io.papermc.paper:paper-api:1.21-R0.1-SNAPSHOT"
-    implementation 'com.googlecode.json-simple:json-simple:1.1.1'
+    compileOnly "io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT"
     compileOnly 'me.clip:placeholderapi:2.11.6'
-    implementation 'org.apache.logging.log4j:log4j-api:2.23.1'
-    implementation 'org.apache.logging.log4j:log4j-core:2.23.1'
+
+    testImplementation "io.papermc.paper:paper-api:1.21.11-R0.1-SNAPSHOT"
+    testImplementation 'org.junit.jupiter:junit-jupiter:6.0.3'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher:6.0.3'
+    testImplementation 'org.mockbukkit.mockbukkit:mockbukkit-v1.21:4.116.3'
 }
 
 def targetJavaVersion = 21
@@ -60,6 +54,10 @@ tasks.withType(JavaCompile).configureEach {
     if (targetJavaVersion >= 10 || JavaVersion.current().isJava10Compatible()) {
         options.release.set(targetJavaVersion)
     }
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
 }
 
 processResources {

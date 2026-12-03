@@ -1,5 +1,6 @@
 package org.nguyendevs.suddendeath.Features.mob.hostile;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Particle;
@@ -7,6 +8,7 @@ import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Skeleton;
@@ -16,12 +18,13 @@ import org.bukkit.event.entity.EntityShootBowEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.NoInteractItemEntity;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.Objects;
 import java.util.logging.Level;
@@ -38,23 +41,30 @@ public class SkeletonFeatures extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : org.bukkit.Bukkit.getWorlds()) {
-                        if (!Feature.BONE_WIZARDS.isEnabled(world)) continue;
-                        for (Skeleton skeleton : world.getEntitiesByClass(Skeleton.class)) {
-                            if (skeleton.getTarget() instanceof Player && isBoneWizard(skeleton)) {
-                                loop3s_skeleton(skeleton);
-                            }
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Skeleton loop", e);
-                }
+        registerTicker(60, this::skeletonLoop);
+    }
+
+    private void skeletonLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.BONE_WIZARDS.isEnabled(world)) continue;
+                registry.forEach(EntityType.SKELETON, world, this::handleSkeleton);
+                registry.forEach(EntityType.STRAY, world, this::handleSkeleton);
+                registry.forEach(EntityType.BOGGED, world, this::handleSkeleton);
+                registry.forEach(EntityType.WITHER_SKELETON, world, this::handleSkeleton);
             }
-        }.runTaskTimer(plugin, 20L, 60L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Skeleton loop", e);
+        }
+    }
+
+    private void handleSkeleton(Entity entity) {
+        Skeleton skeleton = (Skeleton) entity;
+        if (skeleton.getTarget() instanceof Player && isBoneWizard(skeleton)) {
+            loop3s_skeleton(skeleton);
+        }
     }
 
     @EventHandler
@@ -77,39 +87,41 @@ public class SkeletonFeatures extends AbstractFeature {
             grenade.getEntity().setVelocity(
                     target.getLocation().subtract(skeleton.getLocation()).toVector().multiply(0.05).setY(0.6));
 
-            new BukkitRunnable() {
-                double ticks = 0;
+            EffectQueue queue = plugin.getEffectQueue();
+            if (queue == null) {
+                grenade.close();
+                return;
+            }
 
-                @Override
-                public void run() {
-                    try {
-                        ticks++;
-                        Item grenadeEntity = grenade.getEntity();
-                        if (ticks > 40 || grenadeEntity.isDead()) {
-                            grenade.close();
-                            cancel();
-                            return;
-                        }
-                        grenadeEntity.getWorld().spawnParticle(Particle.SMOKE, grenadeEntity.getLocation(), 0);
-                        if (grenadeEntity.isOnGround()) {
-                            Location loc = grenadeEntity.getLocation();
-                            World world = grenadeEntity.getWorld();
-                            grenade.close();
-                            world.spawnParticle(Particle.GUST_EMITTER_SMALL, loc, 24, 3, 3, 3, 0);
-                            world.playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 1.0f);
-                            for (Entity nearby : grenadeEntity.getNearbyEntities(6, 6, 6)) {
-                                if (nearby instanceof Player player) {
-                                    Utils.damage(player, damage, true);
-                                }
-                            }
-                            cancel();
-                        }
-                    } catch (Exception e) {
+            double[] ticks = { 0 };
+            queue.schedule(1, 60, handle -> {
+                try {
+                    ticks[0]++;
+                    Item grenadeEntity = grenade.getEntity();
+                    if (ticks[0] > 40 || grenadeEntity.isDead()) {
                         grenade.close();
-                        cancel();
+                        handle.cancel();
+                        return;
                     }
+                    grenadeEntity.getWorld().spawnParticle(Particle.SMOKE, grenadeEntity.getLocation(), 0);
+                    if (grenadeEntity.isOnGround()) {
+                        Location loc = grenadeEntity.getLocation();
+                        World world = grenadeEntity.getWorld();
+                        grenade.close();
+                        world.spawnParticle(Particle.GUST_EMITTER_SMALL, loc, 24, 3, 3, 3, 0);
+                        world.playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 1.0f);
+                        for (Entity nearby : grenadeEntity.getNearbyEntities(6, 6, 6)) {
+                            if (nearby instanceof Player player) {
+                                Utils.damage(player, damage, true);
+                            }
+                        }
+                        handle.cancel();
+                    }
+                } catch (Exception e) {
+                    grenade.close();
+                    handle.cancel();
                 }
-            }.runTaskTimer(plugin, 0, 1);
+            });
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error in Bone Grenade", e);
         }
@@ -136,41 +148,40 @@ public class SkeletonFeatures extends AbstractFeature {
         Location loc = player.getLocation();
         int durationTicks = (int) (duration * 20);
 
-        new BukkitRunnable() {
-            double ticks = 0;
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            return;
+        }
 
-            @Override
-            public void run() {
-                try {
-                    for (int j = 0; j < 3; j++) {
-                        ticks += Math.PI / 15;
-                        loc.getWorld().spawnParticle(Particle.SMOKE,
-                                loc.clone().add(Math.cos(ticks), 1, Math.sin(ticks)), 0);
-                    }
-                    if (ticks >= Math.PI * 2) cancel();
-                } catch (Exception e) {
-                    cancel();
+        double[] ticks = { 0 };
+        queue.schedule(1, 40, handle -> {
+            try {
+                for (int j = 0; j < 3; j++) {
+                    ticks[0] += Math.PI / 15;
+                    loc.getWorld().spawnParticle(Particle.SMOKE,
+                            loc.clone().add(Math.cos(ticks[0]), 1, Math.sin(ticks[0])), 0);
                 }
-            }
-        }.runTaskTimer(plugin, 0, 1);
-
-        new BukkitRunnable() {
-            int ticksPassed = 0;
-
-            @Override
-            public void run() {
-                try {
-                    if (ticksPassed++ > durationTicks) {
-                        cancel();
-                        return;
-                    }
-                    player.playHurtAnimation(0.003f);
-                    player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_HURT, 1.0f, 1.2f);
-                } catch (Exception e) {
-                    cancel();
+                if (ticks[0] >= Math.PI * 2) {
+                    handle.cancel();
                 }
+            } catch (Exception e) {
+                handle.cancel();
             }
-        }.runTaskTimer(plugin, 0, 2);
+        });
+
+        int[] ticksPassed = { 0 };
+        queue.schedule(2, durationTicks * 2 + 40, handle -> {
+            try {
+                if (ticksPassed[0]++ > durationTicks) {
+                    handle.cancel();
+                    return;
+                }
+                player.playHurtAnimation(0.003f);
+                player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_HURT, 1.0f, 1.2f);
+            } catch (Exception e) {
+                handle.cancel();
+            }
+        });
     }
 
     private void loop3s_skeleton(Skeleton skeleton) {
@@ -198,35 +209,38 @@ public class SkeletonFeatures extends AbstractFeature {
                 .normalize().multiply(TICK_INTERVAL);
         Location loc = skeleton.getEyeLocation();
 
-        new BukkitRunnable() {
-            double ticks = 0;
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            return;
+        }
 
-            @Override
-            public void run() {
-                try {
-                    for (int j = 0; j < 2; j++) {
-                        ticks += TICK_INTERVAL;
-                        loc.add(direction);
-                        loc.getWorld().spawnParticle(Particle.FLAME, loc, 4, 0.1, 0.1, 0.1, 0);
-                        loc.getWorld().spawnParticle(Particle.LAVA, loc, 0);
+        double[] ticks = { 0 };
+        queue.schedule(1, MAX_TICKS + 20, handle -> {
+            try {
+                for (int j = 0; j < 2; j++) {
+                    ticks[0] += TICK_INTERVAL;
+                    loc.add(direction);
+                    loc.getWorld().spawnParticle(Particle.FLAME, loc, 4, 0.1, 0.1, 0.1, 0);
+                    loc.getWorld().spawnParticle(Particle.LAVA, loc, 0);
 
-                        for (Player player : skeleton.getWorld().getPlayers()) {
-                            if (loc.distanceSquared(player.getLocation().add(0, 1, 0)) < 1.7 * 1.7) {
-                                loc.getWorld().spawnParticle(Particle.EXPLOSION, loc, 0);
-                                loc.getWorld().playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 1.0f);
-                                Utils.damage(player, damage, true);
-                                if (duration > 0) player.setFireTicks((int) (duration * 20));
-                                cancel();
-                                return;
-                            }
+                    for (Player player : skeleton.getWorld().getPlayers()) {
+                        if (loc.distanceSquared(player.getLocation().add(0, 1, 0)) < 1.7 * 1.7) {
+                            loc.getWorld().spawnParticle(Particle.EXPLOSION, loc, 0);
+                            loc.getWorld().playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 1.0f);
+                            Utils.damage(player, damage, true);
+                            if (duration > 0) player.setFireTicks((int) (duration * 20));
+                            handle.cancel();
+                            return;
                         }
                     }
-                    if (ticks > MAX_TICKS) cancel();
-                } catch (Exception e) {
-                    cancel();
                 }
+                if (ticks[0] > MAX_TICKS) {
+                    handle.cancel();
+                }
+            } catch (Exception e) {
+                handle.cancel();
             }
-        }.runTaskTimer(plugin, 0, 1);
+        });
     }
 
     private void applyFrostCurse(Skeleton skeleton, Player target, double damage, double duration, double amplifier) {
@@ -235,41 +249,42 @@ public class SkeletonFeatures extends AbstractFeature {
             double radius = 4.0;
             double radiusSquared = radius * radius;
 
-            new BukkitRunnable() {
-                double ticks = 0;
+            EffectQueue queue = plugin.getEffectQueue();
+            if (queue == null) {
+                return;
+            }
 
-                @Override
-                public void run() {
-                    try {
-                        ticks++;
-                        loc.getWorld().spawnParticle(Particle.SMOKE, loc, 0);
-                        loc.getWorld().playSound(loc, Sound.BLOCK_FIRE_EXTINGUISH, 2.0f, 2.0f);
+            double[] ticks = { 0 };
+            queue.schedule(1, 60, handle -> {
+                try {
+                    ticks[0]++;
+                    loc.getWorld().spawnParticle(Particle.SMOKE, loc, 0);
+                    loc.getWorld().playSound(loc, Sound.BLOCK_FIRE_EXTINGUISH, 2.0f, 2.0f);
 
-                        if (ticks > 27) {
-                            loc.getWorld().playSound(loc, Sound.BLOCK_GLASS_BREAK, 2.0f, 0.0f);
+                    if (ticks[0] > 27) {
+                        loc.getWorld().playSound(loc, Sound.BLOCK_GLASS_BREAK, 2.0f, 0.0f);
 
-                            for (double j = 0; j < Math.PI * 2; j += Math.PI / 36) {
-                                loc.getWorld().spawnParticle(Particle.CLOUD,
-                                        loc.clone().add(Math.cos(j) * radius, 0.1, Math.sin(j) * radius), 0);
-                            }
-
-                            for (Player player : skeleton.getWorld().getPlayers()) {
-                                if (loc.distanceSquared(player.getLocation().add(0, 1, 0)) < radiusSquared) {
-                                    Utils.damage(player, damage, true);
-                                    player.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS,
-                                            (int) (duration * 20), (int) amplifier));
-                                    player.setFreezeTicks(140 + (int) (duration * 20));
-                                    cancel();
-                                    return;
-                                }
-                            }
-                            cancel();
+                        for (double j = 0; j < Math.PI * 2; j += Math.PI / 36) {
+                            loc.getWorld().spawnParticle(Particle.CLOUD,
+                                    loc.clone().add(Math.cos(j) * radius, 0.1, Math.sin(j) * radius), 0);
                         }
-                    } catch (Exception e) {
-                        cancel();
+
+                        for (Player player : skeleton.getWorld().getPlayers()) {
+                            if (loc.distanceSquared(player.getLocation().add(0, 1, 0)) < radiusSquared) {
+                                Utils.damage(player, damage, true);
+                                player.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS,
+                                        (int) (duration * 20), (int) amplifier));
+                                player.setFreezeTicks(140 + (int) (duration * 20));
+                                handle.cancel();
+                                return;
+                            }
+                        }
+                        handle.cancel();
                     }
+                } catch (Exception e) {
+                    handle.cancel();
                 }
-            }.runTaskTimer(plugin, 0, 1);
+            });
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error applying frost curse", e);
         }

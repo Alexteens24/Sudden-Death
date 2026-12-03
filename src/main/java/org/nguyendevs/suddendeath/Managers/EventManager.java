@@ -7,27 +7,44 @@ import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.World.Environment;
 import org.bukkit.entity.Player;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.SuddenDeath;
 import org.nguyendevs.suddendeath.Utils.Utils;
 import org.nguyendevs.suddendeath.Features.world.StatusRetriever;
 import org.nguyendevs.suddendeath.Features.world.WorldEventHandler;
+import org.nguyendevs.suddendeath.core.schedule.TickDirector;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Random;
 import java.util.logging.Level;
 
-public class EventManager extends BukkitRunnable {
-    private static final Map<String, StatusRetriever> statusMap = new HashMap<>();
+public class EventManager {
+    private final Map<String, StatusRetriever> statusMap = new HashMap<>();
+    private final TickDirector.Registration heartbeat;
     private static final Random random = new Random();
-    private static final long TICK_INTERVAL = 80L;
-    private static final long INITIAL_DELAY = 20L;
+    private static final int TICK_INTERVAL = 80;
+    private static final int INITIAL_DELAY = 20;
     private static final Feature[] EVENT_FEATURES = { Feature.THUNDERSTORM, Feature.BLOOD_MOON, Feature.METEOR_RAIN };
 
     public EventManager() {
-        runTaskTimer(SuddenDeath.getInstance(), INITIAL_DELAY, TICK_INTERVAL);
+        this.heartbeat = SuddenDeath.getInstance().getTickDirector()
+                .every(TICK_INTERVAL, INITIAL_DELAY, this::run);
+    }
+
+    public void shutdown() {
+        heartbeat.unregister();
+        for (StatusRetriever retriever : statusMap.values()) {
+            if (retriever instanceof WorldEventHandler handler) {
+                try {
+                    handler.close();
+                } catch (Exception e) {
+                    SuddenDeath.getInstance().getLogger().log(Level.WARNING,
+                            "Error closing event handler during shutdown", e);
+                }
+            }
+        }
+        statusMap.clear();
     }
 
     private void checkForEvent(World world) {
@@ -129,21 +146,8 @@ public class EventManager extends BukkitRunnable {
                         applyStatus(world, WorldStatus.DAY);
                     }
                 }
-                if (isDay(world)) {
+                if (isDay(world) && getStatus(world) != WorldStatus.DAY) {
                     applyStatus(world, WorldStatus.DAY);
-
-                } else if (currentStatus == WorldStatus.DAY) {
-                    for (Feature feature : EVENT_FEATURES) {
-                        if (feature.isEnabled(world) && random.nextDouble() <= feature.getDouble("chance") / 100.0) {
-                            applyStatus(world, feature.generateWorldEventHandler(world));
-                            SuddenDeath.getInstance().getLogger().info("Started event " + feature.getName()
-                                    + " in world " + world.getName() + " after config refresh");
-                            break;
-                        }
-                    }
-                    if (getStatus(world) == WorldStatus.DAY) {
-                        applyStatus(world, WorldStatus.NIGHT);
-                    }
                 }
             }
         } catch (Exception e) {
@@ -155,7 +159,7 @@ public class EventManager extends BukkitRunnable {
         applyStatus(world, new SimpleStatusRetriever(status));
     }
 
-    public static WorldStatus getStatus(World world) {
+    public WorldStatus getStatus(World world) {
         if (world == null) {
             return WorldStatus.DAY;
         }
@@ -177,7 +181,6 @@ public class EventManager extends BukkitRunnable {
         }
     }
 
-    @Override
     public void run() {
         try {
             Bukkit.getWorlds().stream()

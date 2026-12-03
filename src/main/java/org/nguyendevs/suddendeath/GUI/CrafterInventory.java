@@ -4,12 +4,13 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.*;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Player;
-import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
-import org.bukkit.event.Listener;
-import org.bukkit.event.inventory.*;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryCloseEvent;
+import org.bukkit.event.inventory.InventoryDragEvent;
 import org.bukkit.event.player.PlayerDropItemEvent;
 import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.InventoryHolder;
 import org.bukkit.inventory.InventoryView;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -18,18 +19,50 @@ import org.nguyendevs.suddendeath.Utils.CustomItem;
 import org.nguyendevs.suddendeath.Utils.Utils;
 
 import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
-public class CrafterInventory implements Listener {
+public class CrafterInventory {
     private static final int RECIPE_INVENTORY_SIZE = 45;
     private static final int MAIN_INVENTORY_SIZE = 9;
+
+    private static final Map<UUID, CrafterInventory> ACTIVE_SESSIONS = new ConcurrentHashMap<>();
 
     private final Player player;
     private final UUID playerUUID;
     private final Inventory mainInventory;
-    private final Set<Inventory> trackedInventories = new HashSet<>();
     private final Map<Integer, ItemStack> originalPlayerItems = new HashMap<>();
 
     private volatile boolean isClosing = false;
+
+    public static CrafterInventory sessionFor(UUID playerId) {
+        return ACTIVE_SESSIONS.get(playerId);
+    }
+
+    public static int activeSessionCount() {
+        return ACTIVE_SESSIONS.size();
+    }
+
+    public static final class CrafterHolder implements InventoryHolder {
+        private final CrafterInventory gui;
+        private Inventory inventory;
+
+        private CrafterHolder(CrafterInventory gui) {
+            this.gui = gui;
+        }
+
+        public CrafterInventory gui() {
+            return gui;
+        }
+
+        void bind(Inventory inventory) {
+            this.inventory = inventory;
+        }
+
+        @Override
+        public Inventory getInventory() {
+            return inventory;
+        }
+    }
 
     private static Component getMainInventoryTitle() {
         String title = Utils.msg("gui-recipe-name");
@@ -44,13 +77,19 @@ public class CrafterInventory implements Listener {
     public CrafterInventory(Player player) {
         this.player = player;
         this.playerUUID = player.getUniqueId();
-        this.mainInventory = Bukkit.createInventory(null, MAIN_INVENTORY_SIZE, getMainInventoryTitle());
-        this.trackedInventories.add(mainInventory);
+        this.mainInventory = createGuiInventory(MAIN_INVENTORY_SIZE, getMainInventoryTitle());
         storeOriginalPlayerInventory();
 
         populateMainInventory();
+        ACTIVE_SESSIONS.put(playerUUID, this);
         openInventorySafely(mainInventory);
-        SuddenDeath.getInstance().getServer().getPluginManager().registerEvents(this, SuddenDeath.getInstance());
+    }
+
+    private Inventory createGuiInventory(int size, Component title) {
+        CrafterHolder holder = new CrafterHolder(this);
+        Inventory inventory = Bukkit.createInventory(holder, size, title);
+        holder.bind(inventory);
+        return inventory;
     }
 
     private void storeOriginalPlayerInventory() {
@@ -68,7 +107,7 @@ public class CrafterInventory implements Listener {
     }
 
     private boolean isOurInventory(Inventory inventory) {
-        return inventory != null && trackedInventories.contains(inventory);
+        return inventory != null && inventory.getHolder() instanceof CrafterHolder holder && holder.gui() == this;
     }
 
     private boolean isOurGUIClick(InventoryClickEvent event) {
@@ -122,8 +161,7 @@ public class CrafterInventory implements Listener {
                 && meta.getPersistentDataContainer().has(key, org.bukkit.persistence.PersistentDataType.BYTE);
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
-    public void onInventoryClick(InventoryClickEvent event) {
+    public void handleClick(InventoryClickEvent event) {
         if (isClosing || !isOurGUIClick(event))
             return;
 
@@ -185,8 +223,7 @@ public class CrafterInventory implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = false)
-    public void onInventoryDrag(InventoryDragEvent event) {
+    public void handleDrag(InventoryDragEvent event) {
         if (isClosing || !event.getWhoClicked().getUniqueId().equals(playerUUID))
             return;
 
@@ -208,15 +245,7 @@ public class CrafterInventory implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onInventoryMoveItem(InventoryMoveItemEvent event) {
-        if (isOurInventory(event.getSource()) || isOurInventory(event.getDestination())) {
-            event.setCancelled(true);
-        }
-    }
-
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onInventoryClose(InventoryCloseEvent event) {
+    public void handleClose(InventoryCloseEvent event) {
         if (!event.getPlayer().getUniqueId().equals(playerUUID))
             return;
         if (isOurInventory(event.getInventory())) {
@@ -237,8 +266,7 @@ public class CrafterInventory implements Listener {
         }
     }
 
-    @EventHandler(priority = EventPriority.HIGHEST)
-    public void onPlayerDropItem(PlayerDropItemEvent event) {
+    public void handleDrop(PlayerDropItemEvent event) {
         if (!event.getPlayer().getUniqueId().equals(playerUUID))
             return;
         if (isSecureGUIItem(event.getItemDrop().getItemStack())) {
@@ -264,9 +292,8 @@ public class CrafterInventory implements Listener {
         if (itemDisplayName == null)
             itemDisplayName = customItem.a().getType().name();
 
-        Inventory recipeInventory = Bukkit.createInventory(null, RECIPE_INVENTORY_SIZE,
+        Inventory recipeInventory = createGuiInventory(RECIPE_INVENTORY_SIZE,
                 getRecipeTitlePrefix(itemDisplayName));
-        trackedInventories.add(recipeInventory);
 
         ItemStack grayPane = createSecureItem(Material.GRAY_STAINED_GLASS_PANE, "&7 ");
         for (int slot : new int[] { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 17, 18, 26, 27, 35, 36, 37, 38, 39, 40, 41, 42,
@@ -342,11 +369,7 @@ public class CrafterInventory implements Listener {
     private void cleanup() {
         isClosing = true;
         cleanupPlayerInventory();
-        trackedInventories.clear();
         originalPlayerItems.clear();
-        try {
-            org.bukkit.event.HandlerList.unregisterAll(this);
-        } catch (Exception ignored) {
-        }
+        ACTIVE_SESSIONS.remove(playerUUID, this);
     }
 }

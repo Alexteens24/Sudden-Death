@@ -9,10 +9,11 @@ import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 import org.bukkit.NamespacedKey;
 
 import java.util.Objects;
@@ -31,25 +32,26 @@ public class ImmortalEvokerFeature extends AbstractFeature {
     protected void onEnable() {
         totemUsed = new NamespacedKey(plugin, "totem_used");
 
-        BukkitRunnable fangLoop = new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : Bukkit.getWorlds()) {
-                        if (!Feature.IMMORTAL_EVOKER.isEnabled(world)) continue;
-                        for (Evoker evoker : world.getEntitiesByClass(Evoker.class)) {
-                            if (evoker.getTarget() instanceof Player
-                                    && isTotemUsed(evoker)) {
-                                applyImmortalEvokerFangs(evoker);
-                            }
-                        }
+        registerTicker(100, this::fangLoop);
+    }
+
+    private void fangLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.IMMORTAL_EVOKER.isEnabled(world)) continue;
+                registry.forEach(EntityType.EVOKER, world, entity -> {
+                    Evoker evoker = (Evoker) entity;
+                    if (evoker.getTarget() instanceof Player
+                            && isTotemUsed(evoker)) {
+                        applyImmortalEvokerFangs(evoker);
                     }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Evoker Fangs loop", e);
-                }
+                });
             }
-        };
-        registerTask(fangLoop.runTaskTimer(plugin, 0L, 100L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Evoker Fangs loop", e);
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -65,7 +67,7 @@ public class ImmortalEvokerFeature extends AbstractFeature {
             if (RANDOM.nextDouble() > chance) return;
 
             event.setCancelled(true);
-            evoker.setHealth(Objects.requireNonNull(evoker.getAttribute(Attribute.GENERIC_MAX_HEALTH)).getBaseValue());
+            evoker.setHealth(Objects.requireNonNull(evoker.getAttribute(Attribute.MAX_HEALTH)).getBaseValue());
             evoker.addPotionEffect(new PotionEffect(PotionEffectType.RESISTANCE, 200,
                     (int) Feature.IMMORTAL_EVOKER.getDouble("resistance-amplifier") - 1));
             evoker.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 60, 2));
@@ -83,24 +85,28 @@ public class ImmortalEvokerFeature extends AbstractFeature {
     }
 
     private void createTotemParticles(Evoker evoker) {
-        new BukkitRunnable() {
-            int ticks = 0;
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            return;
+        }
 
-            @Override
-            public void run() {
-                if (ticks >= 40 || !evoker.isValid()) { cancel(); return; }
-                for (int i = 0; i < 8; i++) {
-                    double angle = (ticks + i * Math.PI / 4) % (Math.PI * 2);
-                    evoker.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING,
-                            evoker.getLocation().add(
-                                    Math.cos(angle) * 0.8,
-                                    1.2 + Math.sin(ticks * 0.2) * 0.3,
-                                    Math.sin(angle) * 0.8),
-                            1, 0, 0, 0, 0.2);
-                }
-                ticks++;
+        int[] ticks = { 0 };
+        queue.schedule(1, 60, handle -> {
+            if (ticks[0] >= 40 || !evoker.isValid()) {
+                handle.cancel();
+                return;
             }
-        }.runTaskTimer(plugin, 0, 1);
+            for (int i = 0; i < 8; i++) {
+                double angle = (ticks[0] + i * Math.PI / 4) % (Math.PI * 2);
+                evoker.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING,
+                        evoker.getLocation().add(
+                                Math.cos(angle) * 0.8,
+                                1.2 + Math.sin(ticks[0] * 0.2) * 0.3,
+                                Math.sin(angle) * 0.8),
+                        1, 0, 0, 0, 0.2);
+            }
+            ticks[0]++;
+        });
     }
 
     private void applyImmortalEvokerFangs(Evoker evoker) {
@@ -110,46 +116,55 @@ public class ImmortalEvokerFeature extends AbstractFeature {
             Location initialLoc = player.getLocation().clone();
             World world = evoker.getWorld();
 
-            new BukkitRunnable() {
-                int ticks = 0;
-                final int duration = 20;
+            EffectQueue queue = plugin.getEffectQueue();
+            if (queue == null) {
+                return;
+            }
 
-                @Override
-                public void run() {
-                    if (ticks >= duration || !player.isValid() || player.isDead()) { cancel(); return; }
-
-                    Location fangLoc = initialLoc.clone().add(
-                            RANDOM.nextDouble() - 0.5, -1 + (ticks * 0.2), RANDOM.nextDouble() - 0.5);
-                    world.spawnEntity(fangLoc, EntityType.EVOKER_FANGS);
-                    world.spawnParticle(Particle.WITCH, fangLoc.clone().add(0, 0.5, 0), 10, 0.3, 0.3, 0.3, 0.05);
-                    world.spawnParticle(Particle.SMOKE, fangLoc, 10, 0.3, 0.3, 0.3, 0.05);
-                    world.playSound(fangLoc, Sound.ENTITY_EVOKER_FANGS_ATTACK, 0.8f, 1.2f);
-                    ticks++;
+            int[] fangTicks = { 0 };
+            queue.schedule(2, 60, handle -> {
+                if (fangTicks[0] >= 20 || !player.isValid() || player.isDead()) {
+                    handle.cancel();
+                    return;
                 }
-            }.runTaskTimer(plugin, 0, 2);
+
+                Location fangLoc = initialLoc.clone().add(
+                        RANDOM.nextDouble() - 0.5, -1 + (fangTicks[0] * 0.2), RANDOM.nextDouble() - 0.5);
+                world.spawnEntity(fangLoc, EntityType.EVOKER_FANGS);
+                world.spawnParticle(Particle.WITCH, fangLoc.clone().add(0, 0.5, 0), 10, 0.3, 0.3, 0.3, 0.05);
+                world.spawnParticle(Particle.SMOKE, fangLoc, 10, 0.3, 0.3, 0.3, 0.05);
+                world.playSound(fangLoc, Sound.ENTITY_EVOKER_FANGS_ATTACK, 0.8f, 1.2f);
+                fangTicks[0]++;
+            });
 
             if (!Utils.hasCreativeGameMode(player)) {
-                new BukkitRunnable() {
-                    int ticks = 0;
-                    final int duration = 30;
-                    final double maxDistanceSq = 4.0;
-
-                    @Override
-                    public void run() {
-                        if (ticks >= duration || !player.isValid() || player.isDead()) { cancel(); return; }
-                        if (player.getLocation().distanceSquared(initialLoc) > maxDistanceSq) { cancel(); return; }
-
-                        double progress = (double) ticks / duration;
-                        Location pullLoc = initialLoc.clone().subtract(0, 3 * progress, 0);
-                        player.teleport(pullLoc);
-                        world.spawnParticle(Particle.BLOCK, pullLoc.clone().add(0, 1, 0),
-                                20, 0.5, 0.5, 0.5, 0, pullLoc.getBlock().getBlockData());
-                        world.spawnParticle(Particle.ENTITY_EFFECT, pullLoc,
-                                15, 0.5, 0.5, 0.5, 0, Color.fromRGB(75, 0, 130));
-                        world.playSound(pullLoc, Sound.BLOCK_GRAVEL_BREAK, 1.0f, 0.9f);
-                        ticks++;
+                int[] pullRuns = { 0 };
+                queue.schedule(1, 120, handle -> {
+                    pullRuns[0]++;
+                    // Matches the old runTaskTimer(plugin, 20, 1) initial delay.
+                    if (pullRuns[0] < 20) {
+                        return;
                     }
-                }.runTaskTimer(plugin, 20, 1);
+                    int ticks = pullRuns[0] - 20;
+                    int duration = 30;
+                    if (ticks >= duration || !player.isValid() || player.isDead()) {
+                        handle.cancel();
+                        return;
+                    }
+                    if (player.getLocation().distanceSquared(initialLoc) > 4.0) {
+                        handle.cancel();
+                        return;
+                    }
+
+                    double progress = (double) ticks / duration;
+                    Location pullLoc = initialLoc.clone().subtract(0, 3 * progress, 0);
+                    player.teleport(pullLoc);
+                    world.spawnParticle(Particle.BLOCK, pullLoc.clone().add(0, 1, 0),
+                            20, 0.5, 0.5, 0.5, 0, pullLoc.getBlock().getBlockData());
+                    world.spawnParticle(Particle.ENTITY_EFFECT, pullLoc,
+                            15, 0.5, 0.5, 0.5, 0, Color.fromRGB(75, 0, 130));
+                    world.playSound(pullLoc, Sound.BLOCK_GRAVEL_BREAK, 1.0f, 0.9f);
+                });
             }
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error applying Immortal Evoker Fangs", e);

@@ -6,15 +6,17 @@ import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Guardian;
 import org.bukkit.entity.Player;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.logging.Level;
 
@@ -27,22 +29,26 @@ public class AbyssalVortexFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        BukkitRunnable guardianLoop = new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : Bukkit.getWorlds()) {
-                        if (!Feature.ABYSSAL_VORTEX.isEnabled(world)) continue;
-                        for (Guardian guardian : world.getEntitiesByClass(Guardian.class)) {
-                            if (guardian.getTarget() instanceof Player) applyAbyssalVortex(guardian);
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Abyssal Vortex task", e);
-                }
+        registerTicker(80, this::guardianLoop);
+    }
+
+    private void guardianLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.ABYSSAL_VORTEX.isEnabled(world)) continue;
+                registry.forEach(EntityType.GUARDIAN, world, this::handleGuardian);
+                registry.forEach(EntityType.ELDER_GUARDIAN, world, this::handleGuardian);
             }
-        };
-        registerTask(guardianLoop.runTaskTimer(plugin, 0L, 80L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Abyssal Vortex task", e);
+        }
+    }
+
+    private void handleGuardian(Entity entity) {
+        Guardian guardian = (Guardian) entity;
+        if (guardian.getTarget() instanceof Player) applyAbyssalVortex(guardian);
     }
 
     private void applyAbyssalVortex(Guardian guardian) {
@@ -64,29 +70,32 @@ public class AbyssalVortexFeature extends AbstractFeature {
             guardian.setInvulnerable(true);
             guardian.getWorld().playSound(fixedGuardianLoc, Sound.BLOCK_CONDUIT_ACTIVATE, 1.0f, 1.0f);
 
-            new BukkitRunnable() {
-                int ticks = 0;
+            EffectQueue queue = plugin.getEffectQueue();
+            if (queue == null) {
+                guardian.setAI(true);
+                guardian.setInvulnerable(false);
+                return;
+            }
 
-                @Override
-                public void run() {
-                    try {
-                        if (ticks >= duration || !guardian.isValid()) {
-                            guardian.setAI(true);
-                            guardian.setInvulnerable(false);
-                            cancel();
-                            return;
-                        }
-
-                        if (ticks % 3 == 0) spawnVortexParticles(fixedGuardianLoc, fixedDirection);
-                        applyVortexForces(guardian, fixedGuardianLoc, fixedDirection, strength, ticks);
-
-                        ticks++;
-                    } catch (Exception e) {
+            int[] ticks = { 0 };
+            queue.schedule(1, duration + 40, handle -> {
+                try {
+                    if (ticks[0] >= duration || !guardian.isValid()) {
                         guardian.setAI(true);
-                        cancel();
+                        guardian.setInvulnerable(false);
+                        handle.cancel();
+                        return;
                     }
+
+                    if (ticks[0] % 3 == 0) spawnVortexParticles(fixedGuardianLoc, fixedDirection);
+                    applyVortexForces(guardian, fixedGuardianLoc, fixedDirection, strength, ticks[0]);
+
+                    ticks[0]++;
+                } catch (Exception e) {
+                    guardian.setAI(true);
+                    handle.cancel();
                 }
-            }.runTaskTimer(plugin, 0, 1);
+            });
 
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error applying Abyssal Vortex", e);

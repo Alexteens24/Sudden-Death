@@ -10,11 +10,11 @@ import org.bukkit.inventory.meta.FireworkMeta;
 import org.bukkit.metadata.FixedMetadataValue;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
 
 import java.util.logging.Level;
 
@@ -68,13 +68,16 @@ public class PillagerFireworkFeature extends AbstractFeature {
                     pillager.getWorld().playSound(pillager.getLocation(),
                             Sound.ENTITY_FIREWORK_ROCKET_LAUNCH, 1.0f, 1.0f);
 
-                    new BukkitRunnable() {
-                        @Override
-                        public void run() {
-                            if (firework.isDead() || !firework.isValid()) { cancel(); return; }
+                    EffectQueue queue = plugin.getEffectQueue();
+                    if (queue != null) {
+                        queue.schedule(1, 200, handle -> {
+                            if (firework.isDead() || !firework.isValid()) {
+                                handle.cancel();
+                                return;
+                            }
                             firework.getWorld().spawnParticle(Particle.FIREWORK, firework.getLocation(), 1, 0, 0, 0, 0);
-                        }
-                    }.runTaskTimer(plugin, 1L, 1L);
+                        });
+                    }
 
                 } catch (Exception e) {
                     plugin.getLogger().log(Level.WARNING, "Error spawning firework arrow", e);

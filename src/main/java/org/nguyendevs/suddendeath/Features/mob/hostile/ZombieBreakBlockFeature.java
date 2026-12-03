@@ -21,6 +21,8 @@ import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Hook.CustomFlag;
 import org.nguyendevs.suddendeath.Utils.Feature;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,12 +31,17 @@ import java.util.logging.Level;
 
 public class ZombieBreakBlockFeature extends AbstractFeature {
 
-    private final Map<UUID, BukkitTask> activeBreakingTasks = new ConcurrentHashMap<>();
+    private final Map<UUID, EffectQueue.EffectHandle> activeBreakingTasks = new ConcurrentHashMap<>();
     private final Map<UUID, Set<UUID>> zombieDroppedItems = new ConcurrentHashMap<>();
     private final Map<UUID, UUID> persistentTargets = new ConcurrentHashMap<>();
     private final Map<UUID, Long> lastTargetSearchTime = new ConcurrentHashMap<>();
 
     private static final long TARGET_SEARCH_COOLDOWN = 2000;
+
+    private static final EntityType[] ZOMBIE_TYPES = {
+            EntityType.ZOMBIE, EntityType.HUSK, EntityType.DROWNED,
+            EntityType.ZOMBIE_VILLAGER, EntityType.ZOMBIFIED_PIGLIN
+    };
 
     private double getMaxTargetDistanceSquared() {
         double dist = Feature.ZOMBIE_BREAK_BLOCK.getDouble("max-target-distance");
@@ -52,37 +59,7 @@ public class ZombieBreakBlockFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : Bukkit.getWorlds()) {
-                        if (!Feature.ZOMBIE_BREAK_BLOCK.isEnabled(world))
-                            continue;
-                        List<Zombie> zombies = new ArrayList<>(world.getEntitiesByClass(Zombie.class));
-                        for (Zombie zombie : zombies) {
-                            long randomDelay = ThreadLocalRandom.current().nextLong(0, 5);
-                            Bukkit.getScheduler().runTaskLaterAsynchronously(plugin, () -> {
-                                try {
-                                    if (zombie.isValid() &&
-                                            (zombie.getTarget() instanceof Player
-                                                    || zombie.getTarget() instanceof Villager)
-                                            &&
-                                            plugin.getWorldGuard().isFlagAllowedAtLocation(zombie.getLocation(),
-                                                    CustomFlag.SDS_BREAK)) {
-                                        processZombieBreakBlock(zombie);
-                                    }
-                                } catch (Exception e) {
-                                    plugin.getLogger().log(Level.WARNING, "Error processing zombie break", e);
-                                }
-                            }, randomDelay);
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Zombie Break Block loop", e);
-                }
-            }
-        }.runTaskTimer(plugin, 0L, 5L));
+        registerTicker(5, this::breakLoop);
 
         registerTask(new BukkitRunnable() {
             @Override
@@ -91,38 +68,67 @@ public class ZombieBreakBlockFeature extends AbstractFeature {
             }
         }.runTaskTimerAsynchronously(plugin, 200L, 200L));
 
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                maintainPersistentTargets();
-            }
-        }.runTaskTimer(plugin, 0L, 10L));
+        registerTicker(10, this::maintainPersistentTargets);
+        registerTicker(20, this::targetSearchLoop);
+    }
 
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : Bukkit.getWorlds()) {
-                        for (Zombie zombie : new ArrayList<>(world.getEntitiesByClass(Zombie.class))) {
-                            Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
-                                try {
-                                    searchForNearbyPlayers(zombie);
-                                } catch (Exception e) {
-                                    plugin.getLogger().log(Level.WARNING, "Error searching for players", e);
-                                }
-                            });
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in player search loop", e);
+    private void breakLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.ZOMBIE_BREAK_BLOCK.isEnabled(world))
+                    continue;
+                for (EntityType type : ZOMBIE_TYPES) {
+                    registry.forEach(type, world, entity -> scheduleBreakTick((Zombie) entity));
                 }
             }
-        }.runTaskTimer(plugin, 0L, 20L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Zombie Break Block loop", e);
+        }
+    }
+
+    private void scheduleBreakTick(Zombie zombie) {
+        long randomDelay = ThreadLocalRandom.current().nextLong(0, 5);
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            try {
+                if (zombie.isValid() &&
+                        (zombie.getTarget() instanceof Player
+                                || zombie.getTarget() instanceof Villager)) {
+                    if (plugin.getWorldGuard().isFlagAllowedAtLocation(zombie.getLocation(),
+                            CustomFlag.SDS_BREAK)) {
+                        processZombieBreakBlock(zombie);
+                    }
+                }
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING, "Error processing zombie break", e);
+            }
+        }, randomDelay);
+    }
+
+    private void targetSearchLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                for (EntityType type : ZOMBIE_TYPES) {
+                    registry.forEach(type, world, entity -> {
+                        try {
+                            searchForNearbyPlayers((Zombie) entity);
+                        } catch (Exception e) {
+                            plugin.getLogger().log(Level.WARNING, "Error searching for players", e);
+                        }
+                    });
+                }
+            }
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in player search loop", e);
+        }
     }
 
     @Override
     protected void onDisable() {
-        activeBreakingTasks.values().forEach(BukkitTask::cancel);
+        activeBreakingTasks.values().forEach(EffectQueue.EffectHandle::cancel);
         activeBreakingTasks.clear();
         persistentTargets.clear();
         lastTargetSearchTime.clear();
@@ -274,6 +280,9 @@ public class ZombieBreakBlockFeature extends AbstractFeature {
             return;
         if (plugin.getClaimManager().isClaimed(targetBlock.getLocation()))
             return;
+        if (!plugin.getWorldGuard().isFlagAllowedAtLocation(targetBlock.getLocation(),
+                CustomFlag.SDS_BREAK))
+            return;
 
         double breakTimeTicks = Math.max(5, calculateBreakTime(toolType, targetBlock.getType()) * 0.25);
         startBreakingBlock(zombie, target, targetBlock, itemInHand, breakTimeTicks);
@@ -382,87 +391,101 @@ public class ZombieBreakBlockFeature extends AbstractFeature {
     private void startBreakingBlock(Zombie zombie, LivingEntity target, Block block, ItemStack tool, double breakTime) {
         UUID zombieUUID = zombie.getUniqueId();
 
-        BukkitTask task = new BukkitRunnable() {
-            int ticksElapsed = 0;
-            final ProtocolManager protocolManager = ProtocolLibrary.getProtocolManager();
-            final int entityId = RANDOM.nextInt(Integer.MAX_VALUE);
-            final Location breakLocation = zombie.getLocation().clone();
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            return;
+        }
 
-            @Override
-            public void run() {
-                try {
-                    if (!zombie.isValid() || !target.isValid() || !block.getType().isSolid() ||
-                            zombie.getLocation().distanceSquared(breakLocation) > 3.0) {
-                        cleanup();
-                        return;
+        final int entityId = RANDOM.nextInt(Integer.MAX_VALUE);
+        final Location breakLocation = zombie.getLocation().clone();
+        int[] ticksElapsed = { 0 };
+        int effectTtl = (int) Math.ceil(breakTime) + 60;
+
+        EffectQueue.EffectHandle handle = queue.schedule(1, effectTtl, effectHandle -> {
+            try {
+                if (!zombie.isValid() || !target.isValid() || !block.getType().isSolid() ||
+                        zombie.getLocation().distanceSquared(breakLocation) > 3.0) {
+                    cleanupBreak(zombieUUID, entityId, block, effectHandle);
+                    return;
+                }
+
+                Location lookAt = block.getLocation().add(0.5, 0.5, 0.5);
+                zombie.setTarget(null);
+                zombie.teleport(zombie.getLocation().setDirection(
+                        lookAt.toVector().subtract(zombie.getEyeLocation().toVector())));
+
+                ticksElapsed[0]++;
+
+                if (ticksElapsed[0] < breakTime) {
+                    int destroyStage = Math.min(9, (int) ((ticksElapsed[0] / breakTime) * 10));
+                    sendBreakAnimation(entityId, block, destroyStage);
+                    if (ticksElapsed[0] % 2 == 0)
+                        zombie.swingMainHand();
+                    if (ticksElapsed[0] % 4 == 0) {
+                        zombie.getWorld().playSound(block.getLocation(),
+                                block.getType().createBlockData().getSoundGroup().getHitSound(),
+                                1.0f, 1.5f + (float) (Math.random() * 0.5));
                     }
+                    return;
+                }
 
-                    Location lookAt = block.getLocation().add(0.5, 0.5, 0.5);
-                    zombie.setTarget(null);
-                    zombie.teleport(zombie.getLocation().setDirection(
-                            lookAt.toVector().subtract(zombie.getEyeLocation().toVector())));
+                zombie.swingMainHand();
 
-                    ticksElapsed++;
-
-                    if (ticksElapsed < breakTime) {
-                        int destroyStage = Math.min(9, (int) ((ticksElapsed / breakTime) * 10));
-                        sendBreakAnimation(entityId, block, destroyStage);
-                        if (ticksElapsed % 2 == 0)
-                            zombie.swingMainHand();
-                        if (ticksElapsed % 4 == 0) {
-                            zombie.getWorld().playSound(block.getLocation(),
-                                    block.getType().createBlockData().getSoundGroup().getHitSound(),
-                                    1.0f, 1.5f + (float) (Math.random() * 0.5));
-                        }
-                        return;
-                    }
-
-                    zombie.swingMainHand();
-                    zombie.getWorld().playSound(block.getLocation(),
-                            block.getType().createBlockData().getSoundGroup().getBreakSound(), 1.2f, 1.2f);
-                    sendBreakAnimation(entityId, block, -1);
-                    zombie.getWorld().spawnParticle(Particle.BLOCK, block.getLocation().add(0.5, 0.5, 0.5),
-                            50, 0.4, 0.4, 0.4, 0.1, block.getBlockData());
-
-                    if (Feature.ZOMBIE_BREAK_BLOCK.getBoolean("drop-blocks")) {
-                        handleBlockDrop(zombieUUID, block, tool);
-                    } else {
-                        block.setType(Material.AIR);
-                    }
-
+                if (plugin.getClaimManager().isClaimed(block.getLocation()) ||
+                        !plugin.getWorldGuard().isFlagAllowedAtLocation(block.getLocation(),
+                                CustomFlag.SDS_BREAK)) {
                     zombie.setTarget(target);
-                    cleanup();
-                    Bukkit.getScheduler().runTask(plugin, () -> applyZombieBreakBlock(zombie));
-
-                } catch (Exception e) {
-                    cleanup();
+                    cleanupBreak(zombieUUID, entityId, block, effectHandle);
+                    return;
                 }
-            }
 
-            private void cleanup() {
-                activeBreakingTasks.remove(zombieUUID);
+                zombie.getWorld().playSound(block.getLocation(),
+                        block.getType().createBlockData().getSoundGroup().getBreakSound(), 1.2f, 1.2f);
                 sendBreakAnimation(entityId, block, -1);
-                cancel();
-            }
+                zombie.getWorld().spawnParticle(Particle.BLOCK, block.getLocation().add(0.5, 0.5, 0.5),
+                        50, 0.4, 0.4, 0.4, 0.1, block.getBlockData());
 
-            private void sendBreakAnimation(int id, Block b, int stage) {
-                try {
-                    PacketContainer packet = protocolManager.createPacket(PacketType.Play.Server.BLOCK_BREAK_ANIMATION);
-                    packet.getIntegers().write(0, id);
-                    packet.getBlockPositionModifier().write(0, new BlockPosition(b.getX(), b.getY(), b.getZ()));
-                    packet.getIntegers().write(1, stage);
-                    for (Player nearbyPlayer : b.getWorld().getPlayers()) {
-                        if (nearbyPlayer.isOnline() &&
-                                nearbyPlayer.getLocation().distanceSquared(b.getLocation()) <= 1024) {
-                            protocolManager.sendServerPacket(nearbyPlayer, packet);
-                        }
-                    }
-                } catch (Exception ignored) {
+                if (Feature.ZOMBIE_BREAK_BLOCK.getBoolean("drop-blocks")) {
+                    handleBlockDrop(zombieUUID, block, tool);
+                } else {
+                    block.setType(Material.AIR);
+                }
+
+                zombie.setTarget(target);
+                cleanupBreak(zombieUUID, entityId, block, effectHandle);
+                Bukkit.getScheduler().runTask(plugin, () -> applyZombieBreakBlock(zombie));
+
+            } catch (Exception e) {
+                cleanupBreak(zombieUUID, entityId, block, effectHandle);
+            }
+        });
+
+        if (handle != null) {
+            activeBreakingTasks.put(zombieUUID, handle);
+        }
+    }
+
+    private void cleanupBreak(UUID zombieUUID, int entityId, Block block, EffectQueue.EffectHandle handle) {
+        activeBreakingTasks.remove(zombieUUID);
+        sendBreakAnimation(entityId, block, -1);
+        handle.cancel();
+    }
+
+    private void sendBreakAnimation(int id, Block b, int stage) {
+        try {
+            ProtocolManager protocolManager = ProtocolLibrary.getProtocolManager();
+            PacketContainer packet = protocolManager.createPacket(PacketType.Play.Server.BLOCK_BREAK_ANIMATION);
+            packet.getIntegers().write(0, id);
+            packet.getBlockPositionModifier().write(0, new BlockPosition(b.getX(), b.getY(), b.getZ()));
+            packet.getIntegers().write(1, stage);
+            for (Player nearbyPlayer : b.getWorld().getPlayers()) {
+                if (nearbyPlayer.isOnline() &&
+                        nearbyPlayer.getLocation().distanceSquared(b.getLocation()) <= 1024) {
+                    protocolManager.sendServerPacket(nearbyPlayer, packet);
                 }
             }
-        }.runTaskTimer(plugin, 0L, 1L);
-
-        activeBreakingTasks.put(zombieUUID, task);
+        } catch (Exception ignored) {
+        }
     }
 
     private void handleBlockDrop(UUID zombieUUID, Block block, ItemStack tool) {
@@ -511,9 +534,9 @@ public class ZombieBreakBlockFeature extends AbstractFeature {
 
     private void cleanupZombieBreaking(Zombie zombie) {
         UUID uuid = zombie.getUniqueId();
-        BukkitTask task = activeBreakingTasks.remove(uuid);
-        if (task != null)
-            task.cancel();
+        EffectQueue.EffectHandle handle = activeBreakingTasks.remove(uuid);
+        if (handle != null)
+            handle.cancel();
         zombieDroppedItems.remove(uuid);
     }
 

@@ -23,18 +23,25 @@ import org.nguyendevs.suddendeath.Managers.WorldGuardManager;
 import org.nguyendevs.suddendeath.Player.PlayerData;
 import org.nguyendevs.suddendeath.Utils.ConfigFile;
 import org.nguyendevs.suddendeath.Utils.SpigotPlugin;
+import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.migrate.MigrationService;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.schedule.TickDirector;
+import org.nguyendevs.suddendeath.core.settings.SettingsService;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 import static org.nguyendevs.suddendeath.Utils.Utils.color;
 
 public class SuddenDeath extends JavaPlugin {
     private static SuddenDeath instance;
-    private final Map<Player, Integer> players = new ConcurrentHashMap<>();
+    private final Map<UUID, Integer> players = new ConcurrentHashMap<>();
 
     public ConfigFile messages;
     public ConfigFile items;
@@ -44,6 +51,10 @@ public class SuddenDeath extends JavaPlugin {
     private ClaimManager claimManager;
     private FeatureManager featureManager;
     private EventManager eventManager;
+    private SettingsService settingsService;
+    private TickDirector tickDirector;
+    private EffectQueue effectQueue;
+    private EntityRegistry entityRegistry;
 
     @Override
     public void onLoad() {
@@ -60,13 +71,25 @@ public class SuddenDeath extends JavaPlugin {
                 throw new IllegalStateException("ProtocolLib is required but not found");
             }
 
+            MigrationService.migrate(getDataFolder(), getLogger());
+
             this.configManager = new ConfigurationManager(this);
             this.configManager.initialize();
 
-            this.worldGuardManager = new WorldGuardManager(this);
             this.worldGuardManager.initialize();
 
             this.claimManager = new ClaimManager(this);
+
+            this.settingsService = new SettingsService(this);
+            this.settingsService.reload();
+            CustomMobs.reload();
+
+            this.tickDirector = new TickDirector(this);
+            this.tickDirector.start();
+
+            this.effectQueue = new EffectQueue(tickDirector, this);
+
+            this.entityRegistry = new EntityRegistry(this);
 
             registerListeners();
             hookIntoPlaceholderAPI();
@@ -94,11 +117,20 @@ public class SuddenDeath extends JavaPlugin {
     @Override
     public void onDisable() {
         try {
+            if (tickDirector != null) {
+                tickDirector.stop();
+            }
+            if (effectQueue != null) {
+                effectQueue.clear();
+            }
+            if (entityRegistry != null) {
+                entityRegistry.clear();
+            }
             if (featureManager != null) {
                 featureManager.shutdownAll();
             }
             if (eventManager != null) {
-                eventManager.cancel();
+                eventManager.shutdown();
             }
             savePlayerData();
             Bukkit.getConsoleSender().sendMessage(color(
@@ -161,10 +193,14 @@ public class SuddenDeath extends JavaPlugin {
 
         savePlayerData();
         configManager.reloadAll();
+        Utils.clearMessageCache();
         featureManager.reloadFeatures();
+        if (settingsService != null) {
+            settingsService.reload();
+        }
+        CustomMobs.reload();
         if (eventManager != null)
             eventManager.refresh();
-        Bukkit.getOnlinePlayers().forEach(PlayerData::setup);
 
         for (Player p : adminViewPlayers) {
             if (p.isOnline()) {
@@ -183,7 +219,7 @@ public class SuddenDeath extends JavaPlugin {
         return instance;
     }
 
-    public Map<Player, Integer> getPlayers() {
+    public Map<UUID, Integer> getPlayers() {
         return players;
     }
 
@@ -209,6 +245,22 @@ public class SuddenDeath extends JavaPlugin {
 
     public EventManager getEventManager() {
         return eventManager;
+    }
+
+    public SettingsService getSettingsService() {
+        return settingsService;
+    }
+
+    public TickDirector getTickDirector() {
+        return tickDirector;
+    }
+
+    public EffectQueue getEffectQueue() {
+        return effectQueue;
+    }
+
+    public EntityRegistry getEntityRegistry() {
+        return entityRegistry;
     }
 
     public void printLogo() {

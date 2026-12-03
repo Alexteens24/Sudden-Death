@@ -9,12 +9,12 @@ import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.nguyendevs.suddendeath.SuddenDeath;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.TickDirector;
 
 import java.text.DecimalFormat;
 import java.util.*;
@@ -75,7 +75,7 @@ public abstract class BaseFeatureView extends PluginInventory {
             Material.CHISELED_RED_SANDSTONE, Material.HUSK_SPAWN_EGG };
 
     protected static final int ANIM_PERIOD_TICKS = 15;
-    protected BukkitTask visualTask = null;
+    protected TickDirector.Registration visualTask = null;
     protected final Map<Integer, Feature> slotFeatureMap = new HashMap<>();
     protected final Map<Integer, Material> lastSlotMaterial = new HashMap<>();
     protected final Random rng = new Random();
@@ -98,7 +98,7 @@ public abstract class BaseFeatureView extends PluginInventory {
     protected void stopVisualAnimation() {
         if (visualTask != null) {
             try {
-                visualTask.cancel();
+                visualTask.unregister();
             } catch (Exception ignored) {
             }
             visualTask = null;
@@ -110,7 +110,11 @@ public abstract class BaseFeatureView extends PluginInventory {
         if (!visualMode || visualTask != null)
             return;
 
-        visualTask = Bukkit.getScheduler().runTaskTimer(SuddenDeath.getInstance(), () -> {
+        TickDirector director = SuddenDeath.getInstance().getTickDirector();
+        if (director == null)
+            return;
+
+        visualTask = director.every(ANIM_PERIOD_TICKS, () -> {
             try {
                 if (!player.isOnline()) {
                     stopVisualAnimation();
@@ -169,13 +173,11 @@ public abstract class BaseFeatureView extends PluginInventory {
             } catch (Exception t) {
                 SuddenDeath.getInstance().getLogger().log(Level.WARNING, "Visual animation tick error", t);
             }
-        }, ANIM_PERIOD_TICKS, ANIM_PERIOD_TICKS);
+        });
     }
 
     protected boolean isFeatureEnabledForAnimation(Feature f) {
-        List<String> enabledWorlds = SuddenDeath.getInstance().getConfiguration().getConfig()
-                .getStringList(f.getPath());
-        return enabledWorlds.contains(player.getWorld().getName());
+        return f.isEnabled(player.getWorld());
     }
 
     @Nullable

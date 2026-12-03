@@ -125,9 +125,6 @@ public class FeatureManager {
     }
 
     public void reloadFeatures() {
-        for (Feature feature : Feature.values()) {
-            feature.updateConfig();
-        }
         initializeFeatureConfigs();
     }
 }

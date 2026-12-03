@@ -21,6 +21,20 @@ public final class ItemUtils {
 	private ItemUtils() {
 	}
 
+	private static void log(Level level, String message) {
+		SuddenDeath instance = SuddenDeath.getInstance();
+		if (instance != null) {
+			instance.getLogger().log(level, message);
+		}
+	}
+
+	private static void log(Level level, String message, Throwable error) {
+		SuddenDeath instance = SuddenDeath.getInstance();
+		if (instance != null) {
+			instance.getLogger().log(level, message, error);
+		}
+	}
+
 	public static String serialize(ItemStack item) {
 		if (item == null || item.getType() == Material.AIR) {
 			return "[material=AIR]";
@@ -51,8 +65,7 @@ public final class ItemUtils {
 
 			return "[" + format + "]";
 		} catch (Exception e) {
-			SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-					"Error serializing ItemStack: " + item.getType(), e);
+			log(Level.WARNING, "Error serializing ItemStack: " + item.getType(), e);
 			return "[material=AIR]";
 		}
 	}
@@ -64,8 +77,7 @@ public final class ItemUtils {
 		try {
 			return serialize(new ItemStack(material));
 		} catch (Exception e) {
-			SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-					"Error serializing Material: " + material, e);
+			log(Level.WARNING, "Error serializing Material: " + material, e);
 			return "[material=AIR]";
 		}
 	}
@@ -88,8 +100,7 @@ public final class ItemUtils {
 						item = new ItemStack(material);
 						meta = item.getItemMeta();
 					} catch (IllegalArgumentException e) {
-						SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-								"Invalid material name: " + materialName);
+						log(Level.WARNING, "Invalid material name: " + materialName);
 						return new ItemStack(Material.AIR);
 					}
 				}
@@ -99,8 +110,7 @@ public final class ItemUtils {
 					try {
 						leatherMeta.setColor(Color.fromRGB(Integer.parseInt(colorValue)));
 					} catch (NumberFormatException e) {
-						SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-								"Invalid color value: " + colorValue);
+						log(Level.WARNING, "Invalid color value: " + colorValue);
 					}
 				}
 
@@ -109,8 +119,7 @@ public final class ItemUtils {
 					try {
 						damageable.setDamage(Integer.parseInt(damageValue));
 					} catch (NumberFormatException e) {
-						SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-								"Invalid damage value: " + damageValue);
+						log(Level.WARNING, "Invalid damage value: " + damageValue);
 					}
 				}
 
@@ -124,8 +133,7 @@ public final class ItemUtils {
 							try {
 								level = Integer.parseInt(split[1]);
 							} catch (NumberFormatException e) {
-								SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-										"Invalid enchantment level: " + split[1]);
+								log(Level.WARNING, "Invalid enchantment level: " + split[1]);
 								continue;
 							}
 							if (enchantment != null && level > 0 && meta != null) {
@@ -141,8 +149,7 @@ public final class ItemUtils {
 			}
 			return item;
 		} catch (Exception e) {
-			SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-					"Error deserializing ItemStack: " + input, e);
+			log(Level.WARNING, "Error deserializing ItemStack: " + input, e);
 			return new ItemStack(Material.AIR);
 		}
 	}

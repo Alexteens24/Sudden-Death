@@ -10,6 +10,7 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
@@ -23,6 +24,7 @@ import java.util.logging.Level;
 public class ArmorPiercingFeature extends AbstractFeature {
 
     private final Map<UUID, String> pendingDeathMessages = new ConcurrentHashMap<>();
+    private static final int MAX_PENDING_MESSAGES = 256;
 
     @Override
     public String getName() {
@@ -56,6 +58,11 @@ public class ArmorPiercingFeature extends AbstractFeature {
         }
     }
 
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPlayerQuit(PlayerQuitEvent event) {
+        pendingDeathMessages.remove(event.getPlayer().getUniqueId());
+    }
+
     private void performTrueDamage(EntityDamageByEntityEvent event, Player player, LivingEntity damager) {
         double rawDamage = getRawDamage(damager);
         event.setCancelled(true);
@@ -87,6 +94,9 @@ public class ArmorPiercingFeature extends AbstractFeature {
                     ? net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
                     .serialize(Objects.requireNonNull(damager.customName()))
                     : formatMobName(damager.getType().name());
+            if (pendingDeathMessages.size() >= MAX_PENDING_MESSAGES) {
+                pendingDeathMessages.keySet().stream().findFirst().ifPresent(pendingDeathMessages::remove);
+            }
             pendingDeathMessages.put(player.getUniqueId(), mobName);
             player.setHealth(0);
         } else {
@@ -95,7 +105,7 @@ public class ArmorPiercingFeature extends AbstractFeature {
     }
 
     private double getRawDamage(LivingEntity mob) {
-        AttributeInstance attr = mob.getAttribute(Attribute.GENERIC_ATTACK_DAMAGE);
+        AttributeInstance attr = mob.getAttribute(Attribute.ATTACK_DAMAGE);
         return attr != null ? attr.getValue() : 2.0;
     }
 

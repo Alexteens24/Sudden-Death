@@ -10,7 +10,6 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Hook.CustomFlag;
 import org.nguyendevs.suddendeath.Player.PlayerData;
@@ -28,27 +27,33 @@ public class BleedingFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (Player player : Bukkit.getOnlinePlayers()) {
-                        if (Utils.hasCreativeGameMode(player)) continue;
-                        PlayerData data = PlayerData.get(player);
-                        if (data == null) continue;
-                        if (Feature.BLEEDING.isEnabled(player) && data.isBleeding() &&
-                                plugin.getWorldGuard().isFlagAllowed(player, CustomFlag.SDS_EFFECT)) {
-                            spawnBleedingParticles(player);
-                            if (player.getHealth() >= Feature.BLEEDING.getDouble("health-min")) {
-                                Utils.damage(player, Feature.BLEEDING.getDouble("dps") * 3, Feature.BLEEDING.getBoolean("tug"));
-                            }
-                        }
+        registerTicker(60, this::bleedingLoop);
+    }
+
+    private void bleedingLoop() {
+        try {
+            long now = System.currentTimeMillis();
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (Utils.hasCreativeGameMode(player)) continue;
+                PlayerData data = PlayerData.get(player);
+                if (data == null) continue;
+                if (data.isBleeding() && data.getBleedingExpiresAt() > 0
+                        && now >= data.getBleedingExpiresAt()) {
+                    data.setBleeding(false);
+                    sendMsg(player, "no-longer-bleeding");
+                    continue;
+                }
+                if (Feature.BLEEDING.isEnabled(player) && data.isBleeding() &&
+                        plugin.getWorldGuard().isFlagAllowed(player, CustomFlag.SDS_EFFECT)) {
+                    spawnBleedingParticles(player);
+                    if (player.getHealth() >= Feature.BLEEDING.getDouble("health-min")) {
+                        Utils.damage(player, Feature.BLEEDING.getDouble("dps") * 3, Feature.BLEEDING.getBoolean("tug"));
                     }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Bleeding loop", e);
                 }
             }
-        }.runTaskTimer(plugin, 0L, 60L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Bleeding loop", e);
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
@@ -113,24 +118,12 @@ public class BleedingFeature extends AbstractFeature {
         PlayerData data = PlayerData.get(player);
         if (data == null || data.isBleeding() || RANDOM.nextDouble() > chance) return;
 
-        if (data.getBleedingTask() != null) data.getBleedingTask().cancel();
         data.setBleeding(true);
+        data.setBleedingExpiresAt(System.currentTimeMillis()
+                + (long) (Feature.BLEEDING.getDouble("auto-stop-bleed-time") * 1000));
         sendMsg(player, "now-bleeding");
         player.addPotionEffect(new PotionEffect(PotionEffectType.SLOWNESS, 60, 1));
         player.getWorld().playSound(player.getLocation(), Sound.ENTITY_ZOMBIFIED_PIGLIN_ANGRY, 1.0f, 2.0f);
-
-
-        BukkitRunnable task = new BukkitRunnable() {
-            @Override
-            public void run() {
-                if (!data.isBleeding()) return;
-                data.setBleeding(false);
-                sendMsg(player, "no-longer-bleeding");
-                data.setBleedingTask(null);
-            }
-        };
-        data.setBleedingTask(task);
-        task.runTaskLater(plugin, (long) (Feature.BLEEDING.getDouble("auto-stop-bleed-time") * 20));
     }
 
     private void spawnBleedingParticles(Player player) {

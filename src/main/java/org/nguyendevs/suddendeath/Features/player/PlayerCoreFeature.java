@@ -37,6 +37,7 @@ public class PlayerCoreFeature extends AbstractFeature {
         try {
             Player player = event.getPlayer();
             noDropPlayers.remove(player.getUniqueId());
+            PlayerData.unload(player);
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error cleaning up player data: " + e.getMessage());
         }

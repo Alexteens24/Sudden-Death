@@ -6,7 +6,6 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
@@ -26,29 +25,28 @@ public class HungerNauseaFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (Player player : Bukkit.getOnlinePlayers()) {
-                        if (Utils.hasCreativeGameMode(player)) {
-                            handleRecovery(player);
-                            continue;
-                        }
-                        if (Feature.HUNGER_NAUSEA.isEnabled(player) && player.getFoodLevel() < 8) {
-                            player.addPotionEffect(new PotionEffect(PotionEffectType.NAUSEA, 180, 0));
-                            if (starvingPlayers.add(player.getUniqueId())) {
-                                sendMsg(player, "hunger-nausea");
-                            }
-                        } else {
-                            handleRecovery(player);
-                        }
+        registerTicker(60, this::hungerLoop);
+    }
+
+    private void hungerLoop() {
+        try {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (Utils.hasCreativeGameMode(player)) {
+                    handleRecovery(player);
+                    continue;
+                }
+                if (Feature.HUNGER_NAUSEA.isEnabled(player) && player.getFoodLevel() < 8) {
+                    player.addPotionEffect(new PotionEffect(PotionEffectType.NAUSEA, 180, 0));
+                    if (starvingPlayers.add(player.getUniqueId())) {
+                        sendMsg(player, "hunger-nausea");
                     }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Hunger Nausea loop", e);
+                } else {
+                    handleRecovery(player);
                 }
             }
-        }.runTaskTimer(plugin, 0L, 60L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Hunger Nausea loop", e);
+        }
     }
 
     private void handleRecovery(Player player) {

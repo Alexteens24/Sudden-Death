@@ -26,7 +26,7 @@ public class SharpKnifeFeature extends AbstractFeature {
             return;
         if (event.getDamage() <= 0 || player.hasMetadata("NPC"))
             return;
-        if (!Feature.INFECTION.isEnabled(player))
+        if (!Feature.BLEEDING.isEnabled(player))
             return;
 
         try {

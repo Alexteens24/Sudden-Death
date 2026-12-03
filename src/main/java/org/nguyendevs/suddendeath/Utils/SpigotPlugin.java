@@ -18,17 +18,20 @@ import java.util.List;
 import java.util.logging.Level;
 import static org.nguyendevs.suddendeath.Utils.Utils.color;
 
-public class SpigotPlugin {
+public class SpigotPlugin implements Listener {
 	private final JavaPlugin plugin;
 	private final int id;
-	private String latestVersion;
+	private volatile String latestVersion;
+	private volatile boolean outdated;
 
 	public SpigotPlugin(int id, JavaPlugin plugin) {
 		this.plugin = plugin;
 		this.id = id;
+		Bukkit.getPluginManager().registerEvents(this, plugin);
 	}
 
 	public void checkForUpdate() {
+		boolean notifyEnabled = plugin.getConfig().getBoolean("update-notify");
 		Bukkit.getScheduler().runTaskAsynchronously(plugin, () -> {
 			try {
 				HttpsURLConnection connection = (HttpsURLConnection) new URL(
@@ -54,18 +57,8 @@ public class SpigotPlugin {
 				Bukkit.getConsoleSender().sendMessage(color(
 						"&6[&cSudden&4Death&6] &a&oDownload it here: " + getResourceUrl()));
 
-				if (plugin.getConfig().getBoolean("update-notify")) {
-					Bukkit.getScheduler().runTask(plugin,
-							() -> Bukkit.getPluginManager().registerEvents(new Listener() {
-								@EventHandler(priority = EventPriority.MONITOR)
-								public void onPlayerJoin(PlayerJoinEvent event) {
-									Player player = event.getPlayer();
-									if (player.hasPermission(plugin.getName().toLowerCase() + ".update-notify")) {
-										getOutOfDateMessage().forEach(msg -> player.sendMessage(
-												color(msg)));
-									}
-								}
-							}, plugin));
+				if (notifyEnabled) {
+					outdated = true;
 				}
 			} else {
 				Bukkit.getConsoleSender().sendMessage(color(
@@ -74,8 +67,18 @@ public class SpigotPlugin {
 		});
 	}
 
-	private boolean isVersionNewer(String currentVersion, String latestVersion) {
-		if (currentVersion.equals(latestVersion)) {
+	@EventHandler(priority = EventPriority.MONITOR)
+	public void onPlayerJoin(PlayerJoinEvent event) {
+		if (!outdated) {
+			return;
+		}
+		Player player = event.getPlayer();
+		if (player.hasPermission(plugin.getName().toLowerCase() + ".update-notify")) {
+			getOutOfDateMessage().forEach(msg -> player.sendMessage(color(msg)));
+		}
+	}
+
+	private boolean isVersionNewer(String currentVersion, String latestVersion) {		if (currentVersion.equals(latestVersion)) {
 			return false;
 		}
 		try {

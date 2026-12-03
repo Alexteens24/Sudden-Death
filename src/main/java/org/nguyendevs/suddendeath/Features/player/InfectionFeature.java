@@ -9,7 +9,6 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Hook.CustomFlag;
 import org.nguyendevs.suddendeath.Player.PlayerData;
@@ -26,49 +25,48 @@ public class InfectionFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (Player player : Bukkit.getOnlinePlayers()) {
-                        if (Utils.hasCreativeGameMode(player))
-                            continue;
-                        PlayerData data = PlayerData.get(player);
-                        if (data == null || !data.isInfected())
-                            continue;
-                        if (!Feature.INFECTION.isEnabled(player))
-                            continue;
-                        if (!plugin.getWorldGuard().isFlagAllowed(player, CustomFlag.SDS_EFFECT))
-                            continue;
-                        if (player.getHealth() < Feature.INFECTION.getDouble("health-min"))
-                            continue;
+        registerTicker(60, this::infectionLoop);
+    }
 
-                        Location loc = player.getLocation().add(0, 1, 0);
-                        World world = player.getWorld();
+    private void infectionLoop() {
+        try {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                if (Utils.hasCreativeGameMode(player))
+                    continue;
+                PlayerData data = PlayerData.get(player);
+                if (data == null || !data.isInfected())
+                    continue;
+                if (!Feature.INFECTION.isEnabled(player))
+                    continue;
+                if (!plugin.getWorldGuard().isFlagAllowed(player, CustomFlag.SDS_EFFECT))
+                    continue;
+                if (player.getHealth() < Feature.INFECTION.getDouble("health-min"))
+                    continue;
 
-                        for (int i = 0; i < 6; i++) {
-                            double x = (RANDOM.nextDouble() - 0.5) * 1.2;
-                            double y = RANDOM.nextDouble() * 1.5;
-                            double z = (RANDOM.nextDouble() - 0.5) * 1.2;
-                            world.spawnParticle(
-                                    Particle.RAID_OMEN,
-                                    loc.clone().add(x, y, z),
-                                    1, 0.02, -0.03, 0.02, 0.01);
-                        }
+                Location loc = player.getLocation().add(0, 1, 0);
+                World world = player.getWorld();
 
-                        Utils.damage(player, Feature.INFECTION.getDouble("dps") * 3,
-                                Feature.INFECTION.getBoolean("tug"));
-                        player.addPotionEffect(new PotionEffect(PotionEffectType.NAUSEA, 100, 0));
-                        player.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 80, 0));
-                        if (Feature.INFECTION.getBoolean("sound")) {
-                            player.playSound(player.getLocation(), Sound.ENTITY_ZOMBIE_AMBIENT, 666.0f, 0.1f);
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Infection loop", e);
+                for (int i = 0; i < 6; i++) {
+                    double x = (RANDOM.nextDouble() - 0.5) * 1.2;
+                    double y = RANDOM.nextDouble() * 1.5;
+                    double z = (RANDOM.nextDouble() - 0.5) * 1.2;
+                    world.spawnParticle(
+                            Particle.RAID_OMEN,
+                            loc.clone().add(x, y, z),
+                            1, 0.02, -0.03, 0.02, 0.01);
+                }
+
+                Utils.damage(player, Feature.INFECTION.getDouble("dps") * 3,
+                        Feature.INFECTION.getBoolean("tug"));
+                player.addPotionEffect(new PotionEffect(PotionEffectType.NAUSEA, 100, 0));
+                player.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, 80, 0));
+                if (Feature.INFECTION.getBoolean("sound")) {
+                    player.playSound(player.getLocation(), Sound.ENTITY_ZOMBIE_AMBIENT, 666.0f, 0.1f);
                 }
             }
-        }.runTaskTimer(plugin, 0L, 60L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Infection loop", e);
+        }
     }
 
     @EventHandler

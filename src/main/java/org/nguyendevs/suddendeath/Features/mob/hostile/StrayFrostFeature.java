@@ -9,9 +9,9 @@ import org.bukkit.entity.Stray;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
 import java.util.logging.Level;
 
 public class StrayFrostFeature extends AbstractFeature {
@@ -45,25 +45,27 @@ public class StrayFrostFeature extends AbstractFeature {
                 player.setFreezeTicks((int) (duration * 20 + 140));
                 player.getWorld().playSound(loc, Sound.BLOCK_POWDER_SNOW_STEP, 1.0f, 1.0f);
 
-                new BukkitRunnable() {
-                    double ticks = 0;
-                    @Override
-                    public void run() {
-                        try {
-                            if (ticks < 10) {
-                                for (double i = 0; i < Math.PI * 2; i += Math.PI / 8) {
-                                    Location particleLoc = loc.clone().add(Math.cos(i) * 0.5, 1.0 + (Math.sin(ticks * 0.1) * 0.2), Math.sin(i) * 0.5);
-                                    particleLoc.getWorld().spawnParticle(Particle.SNOWFLAKE, particleLoc, 1, 0, 0, 0, 0);
-                                }
-                                ticks++;
-                            } else {
-                                cancel();
+                EffectQueue queue = plugin.getEffectQueue();
+                if (queue == null) {
+                    return;
+                }
+
+                double[] ticks = { 0 };
+                queue.schedule(2, 40, handle -> {
+                    try {
+                        if (ticks[0] < 10) {
+                            for (double i = 0; i < Math.PI * 2; i += Math.PI / 8) {
+                                Location particleLoc = loc.clone().add(Math.cos(i) * 0.5, 1.0 + (Math.sin(ticks[0] * 0.1) * 0.2), Math.sin(i) * 0.5);
+                                particleLoc.getWorld().spawnParticle(Particle.SNOWFLAKE, particleLoc, 1, 0, 0, 0, 0);
                             }
-                        } catch (Exception e) {
-                            cancel();
+                            ticks[0]++;
+                        } else {
+                            handle.cancel();
                         }
+                    } catch (Exception e) {
+                        handle.cancel();
                     }
-                }.runTaskTimer(plugin, 0, 2);
+                });
             }
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error applying Stray Frost", e);

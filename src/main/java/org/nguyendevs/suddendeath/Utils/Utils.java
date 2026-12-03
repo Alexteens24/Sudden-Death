@@ -10,13 +10,16 @@ import org.nguyendevs.suddendeath.SuddenDeath;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.stream.Collectors;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.logging.Level;
 
 import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.minimessage.MiniMessage;
+import org.nguyendevs.suddendeath.core.text.TextService;
 
 public final class Utils {
+    private static final Map<String, String> MESSAGE_CACHE = new ConcurrentHashMap<>();
+
     private Utils() {
     }
 
@@ -48,21 +51,28 @@ public final class Utils {
     }
 
     public static String msg(String path) {
+        String cached = MESSAGE_CACHE.get(path);
+        if (cached != null) {
+            return cached;
+        }
         try {
             String message = SuddenDeath.getInstance().getConfigManager().messages.getConfig().getString(path);
-            return message != null ? message : "";
+            String resolved = message != null ? message : "";
+            MESSAGE_CACHE.put(path, resolved);
+            return resolved;
         } catch (Exception e) {
             SuddenDeath.getInstance().getLogger().log(Level.WARNING, "Error retrieving message for path: " + path, e);
             return "";
         }
     }
 
+    public static void clearMessageCache() {
+        MESSAGE_CACHE.clear();
+    }
+
     public static List<String> msgList(String path) {
         try {
-            return SuddenDeath.getInstance().getConfigManager().messages.getConfig().getStringList(path)
-                    .stream()
-                    .map(text -> text)
-                    .toList();
+            return SuddenDeath.getInstance().getConfigManager().messages.getConfig().getStringList(path);
         } catch (Exception e) {
             SuddenDeath.getInstance().getLogger().log(Level.WARNING, "Error retrieving message list for path: " + path,
                     e);
@@ -213,68 +223,10 @@ public final class Utils {
     }
 
     public static Component color(String str) {
-        if (str == null || str.isEmpty()) {
-            return Component.empty();
-        }
-
-        str = str.replace('§', '&');
-
-        char[] chars = str.toCharArray();
-        StringBuilder builder = new StringBuilder();
-        for (int i = 0; i < chars.length; i++) {
-            if (chars[i] == '&' && i + 1 < chars.length) {
-                char code = Character.toLowerCase(chars[i + 1]);
-                String tag = switch (code) {
-                    case '0' -> "<black>";
-                    case '1' -> "<dark_blue>";
-                    case '2' -> "<dark_green>";
-                    case '3' -> "<dark_aqua>";
-                    case '4' -> "<dark_red>";
-                    case '5' -> "<dark_purple>";
-                    case '6' -> "<gold>";
-                    case '7' -> "<gray>";
-                    case '8' -> "<dark_gray>";
-                    case '9' -> "<blue>";
-                    case 'a' -> "<green>";
-                    case 'b' -> "<aqua>";
-                    case 'c' -> "<red>";
-                    case 'd' -> "<light_purple>";
-                    case 'e' -> "<yellow>";
-                    case 'f' -> "<white>";
-                    case 'k' -> "<obfuscated>";
-                    case 'l' -> "<bold>";
-                    case 'm' -> "<strikethrough>";
-                    case 'n' -> "<underlined>";
-                    case 'o' -> "<italic>";
-                    case 'r' -> "<reset>";
-                    default -> null;
-                };
-                if (tag != null) {
-                    builder.append(tag);
-                    i++;
-                    continue;
-                }
-            }
-            builder.append(chars[i]);
-        }
-
-        String parsed = builder.toString();
-
-        parsed = parsed.replaceAll("&#([A-Fa-f0-9]{6})", "<#$1>");
-        parsed = parsed.replaceAll("</#[A-Fa-f0-9]{6}>", "</color>");
-
-        parsed = parsed.replaceAll("<#([A-Fa-f0-9]{6})>", "<color:#$1>");
-        parsed = parsed.replaceAll("</#([A-Fa-f0-9]{6})>", "</color>");
-
-        return MiniMessage.miniMessage().deserialize(parsed)
-                .decoration(net.kyori.adventure.text.format.TextDecoration.ITALIC,
-                        net.kyori.adventure.text.format.TextDecoration.State.FALSE);
+        return TextService.render(str);
     }
 
     public static List<Component> color(List<String> list) {
-        if (list == null || list.isEmpty()) {
-            return List.of();
-        }
-        return list.stream().map(Utils::color).collect(Collectors.toList());
+        return TextService.renderList(list);
     }
 }

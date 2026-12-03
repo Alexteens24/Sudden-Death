@@ -7,11 +7,12 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.logging.Level;
 
@@ -24,19 +25,20 @@ public class WitchScrollsFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : org.bukkit.Bukkit.getWorlds()) {
-                        if (!Feature.WITCH_SCROLLS.isEnabled(world)) continue;
-                        world.getEntitiesByClass(Witch.class).forEach(WitchScrollsFeature.this::loop4s_witch);
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Witch loop", e);
-                }
+        registerTicker(80, this::runLoop);
+    }
+
+    private void runLoop() {
+        try {
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.WITCH_SCROLLS.isEnabled(world)) continue;
+                EntityRegistry registry = plugin.getEntityRegistry();
+                if (registry == null) return;
+                registry.forEach(EntityType.WITCH, world, entity -> loop4s_witch((Witch) entity));
             }
-        }.runTaskTimer(plugin, 0L, 80L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Witch loop", e);
+        }
     }
 
     private void loop4s_witch(Witch witch) {
@@ -90,28 +92,31 @@ public class WitchScrollsFeature extends AbstractFeature {
         Location loc = witch.getLocation();
         double radius = 1.5;
 
-        new BukkitRunnable() {
-            double step = 0;
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            return;
+        }
 
-            @Override
-            public void run() {
-                try {
-                    for (int j = 0; j < 3; j++) {
-                        step += Math.PI / 20;
-                        for (double i = 0; i < Math.PI * 2; i += Math.PI / 16) {
-                            Location particleLoc = loc.clone().add(
-                                    radius * Math.cos(i) * Math.sin(step),
-                                    radius * (1 + Math.cos(step)),
-                                    radius * Math.sin(i) * Math.sin(step));
-                            particleLoc.getWorld().spawnParticle(Particle.DUST, particleLoc, 0,
-                                    new Particle.DustOptions(Color.WHITE, 1));
-                        }
+        double[] step = { 0 };
+        queue.schedule(1, 40, handle -> {
+            try {
+                for (int j = 0; j < 3; j++) {
+                    step[0] += Math.PI / 20;
+                    for (double i = 0; i < Math.PI * 2; i += Math.PI / 16) {
+                        Location particleLoc = loc.clone().add(
+                                radius * Math.cos(i) * Math.sin(step[0]),
+                                radius * (1 + Math.cos(step[0])),
+                                radius * Math.sin(i) * Math.sin(step[0]));
+                        particleLoc.getWorld().spawnParticle(Particle.DUST, particleLoc, 0,
+                                new Particle.DustOptions(Color.WHITE, 1));
                     }
-                    if (step >= Math.PI * 2) cancel();
-                } catch (Exception e) {
-                    cancel();
                 }
+                if (step[0] >= Math.PI * 2) {
+                    handle.cancel();
+                }
+            } catch (Exception e) {
+                handle.cancel();
             }
-        }.runTaskTimer(plugin, 0, 1);
+        });
     }
 }

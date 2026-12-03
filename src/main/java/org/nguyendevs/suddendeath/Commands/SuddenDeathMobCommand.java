@@ -372,7 +372,7 @@ public class SuddenDeathMobCommand implements CommandExecutor {
     private boolean isValidId(Player player, String id, ConfigFile mobs) {
         if (Utils.isIDType(id)) {
             msg(player, Utils.msg("prefix") + " " + "&c" + id + " is not a valid ID.");
-            msg(player, Utils.msg("prefix") + " " + "&cID Format: USE_THIS_FORMAT");
+            msg(player, Utils.msg("prefix") + " " + "&cID must contain only letters and underscores (a-z, _).");
             sound(player, Sound.BLOCK_NOTE_BLOCK_BASS, 0.5f);
             return false;
         }

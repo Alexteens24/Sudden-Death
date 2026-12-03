@@ -10,10 +10,10 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
 
 import java.util.logging.Level;
 
@@ -62,30 +62,32 @@ public class EnderPowerFeature extends AbstractFeature {
 
     private void spawnEnderParticles(Player player) {
         Particle.DustOptions blackDust = new Particle.DustOptions(Color.BLACK, 1);
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            return;
+        }
 
-        new BukkitRunnable() {
-            double y = 0;
-
-            @Override
-            public void run() {
-                try {
-                    for (int i = 0; i < 3; i++) {
-                        y += 0.07;
-                        for (int j = 0; j < 3; j++) {
-                            double angle = y * Math.PI + (j * Math.PI * 2.0 / 3);
-                            double radius = (3 - y) / 2.5;
-                            Location loc = player.getLocation().clone().add(
-                                    Math.cos(angle) * radius,
-                                    y,
-                                    Math.sin(angle) * radius);
-                            player.getWorld().spawnParticle(Particle.DUST, loc, 0, blackDust);
-                        }
+        double[] y = { 0 };
+        queue.schedule(1, 40, handle -> {
+            try {
+                for (int i = 0; i < 3; i++) {
+                    y[0] += 0.07;
+                    for (int j = 0; j < 3; j++) {
+                        double angle = y[0] * Math.PI + (j * Math.PI * 2.0 / 3);
+                        double radius = (3 - y[0]) / 2.5;
+                        Location loc = player.getLocation().clone().add(
+                                Math.cos(angle) * radius,
+                                y[0],
+                                Math.sin(angle) * radius);
+                        player.getWorld().spawnParticle(Particle.DUST, loc, 0, blackDust);
                     }
-                    if (y > 3) cancel();
-                } catch (Exception e) {
-                    cancel();
                 }
+                if (y[0] > 3) {
+                    handle.cancel();
+                }
+            } catch (Exception e) {
+                handle.cancel();
             }
-        }.runTaskTimer(plugin, 0, 1);
+        });
     }
 }

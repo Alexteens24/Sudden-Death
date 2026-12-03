@@ -2,17 +2,19 @@ package org.nguyendevs.suddendeath.Features.mob.hostile;
 
 import org.bukkit.*;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Phantom;
 import org.bukkit.entity.Player;
 import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -33,35 +35,39 @@ public class PhantomBladeFeature extends AbstractFeature {
         this.phantomVanishKey = new NamespacedKey(plugin, "phantom_vanish_time");
         this.phantomOffsetKey = new NamespacedKey(plugin, "phantom_time_offset");
 
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : Bukkit.getWorlds()) {
-                        if (!Feature.PHANTOM_BLADE.isEnabled(world)) continue;
-                        for (Phantom phantom : world.getEntitiesByClass(Phantom.class)) {
-                            if (phantom.getTarget() instanceof Player) applyPhantomBlade(phantom);
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Phantom Blade task", e);
-                }
-            }
-        }.runTaskTimer(plugin, 0L, 20L));
+        registerTicker(20, this::phantomBladeLoop);
+        registerTicker(2, this::phantomHoverLoop);
+    }
 
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : Bukkit.getWorlds()) {
-                        if (!Feature.PHANTOM_BLADE.isEnabled(world)) continue;
-                        for (Phantom phantom : world.getEntitiesByClass(Phantom.class)) {
-                            if (phantom.hasPotionEffect(PotionEffectType.INVISIBILITY)) handlePhantomHover(phantom);
-                        }
-                    }
-                } catch (Exception ignored) {}
+    private void phantomBladeLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.PHANTOM_BLADE.isEnabled(world)) continue;
+                registry.forEach(EntityType.PHANTOM, world, entity -> {
+                    Phantom phantom = (Phantom) entity;
+                    if (phantom.getTarget() instanceof Player) applyPhantomBlade(phantom);
+                });
             }
-        }.runTaskTimer(plugin, 0, 2));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Phantom Blade task", e);
+        }
+    }
+
+    private void phantomHoverLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.PHANTOM_BLADE.isEnabled(world)) continue;
+                registry.forEach(EntityType.PHANTOM, world, entity -> {
+                    Phantom phantom = (Phantom) entity;
+                    if (phantom.hasPotionEffect(PotionEffectType.INVISIBILITY)) handlePhantomHover(phantom);
+                });
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void handlePhantomHover(Phantom phantom) {
@@ -128,55 +134,59 @@ public class PhantomBladeFeature extends AbstractFeature {
             List<Vector> bladeShape = buildBladeShape(direction, right);
             Particle.DustOptions bladeDust = new Particle.DustOptions(Color.fromRGB(180, 180, 180), 0.25f);
 
-            new BukkitRunnable() {
-                int ticks = 0;
-                final Location currentLoc = startLoc.clone();
-                final Vector velocity = direction.clone().multiply(speed);
+            EffectQueue queue = plugin.getEffectQueue();
+            if (queue == null) {
+                return;
+            }
 
-                @Override
-                public void run() {
-                    try {
-                        if (ticks > 40 || currentLoc.getWorld() == null) { cancel(); return; }
-
-                        currentLoc.add(velocity);
-
-                        for (Vector offset : bladeShape) {
-                            currentLoc.getWorld().spawnParticle(Particle.DUST,
-                                    currentLoc.clone().add(offset), 1, 0, 0, 0, 0, bladeDust);
-                        }
-                        currentLoc.getWorld().spawnParticle(Particle.FALLING_OBSIDIAN_TEAR,
-                                currentLoc.clone().subtract(velocity.clone().multiply(0.5)), 3, 0.2, 0.2, 0.2, 0.05);
-
-                        for (Entity entity : currentLoc.getWorld().getNearbyEntities(currentLoc, 2.0, 2.0, 2.0)) {
-                            if (!(entity instanceof Player hitPlayer)) continue;
-                            if (Utils.hasCreativeGameMode(hitPlayer)) continue;
-                            if (hitPlayer.getUniqueId().equals(phantom.getUniqueId())) continue;
-
-                            Utils.damage(hitPlayer, damage, true);
-                            hitPlayer.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, weaknessDuration, amplifier));
-                            hitPlayer.getWorld().playSound(hitPlayer.getLocation(), Sound.ENTITY_PLAYER_ATTACK_SWEEP, 1.5f, 1.8f);
-                            hitPlayer.getWorld().spawnParticle(Particle.SWEEP_ATTACK,
-                                    hitPlayer.getLocation().clone().add(0, 1, 0), 1, 0.5, 0.5, 0.5, 0);
-                            hitPlayer.getWorld().spawnParticle(Particle.GUST,
-                                    hitPlayer.getLocation().clone().add(0, 1, 0), 2, 0.3, 0.3, 0.3, 0.1);
-                            cancel();
-                            return;
-                        }
-
-                        if (currentLoc.getBlock().getType().isSolid()) {
-                            currentLoc.getWorld().spawnParticle(Particle.BLOCK, currentLoc, 15,
-                                    0.3, 0.3, 0.3, 0, currentLoc.getBlock().getBlockData());
-                            currentLoc.getWorld().playSound(currentLoc, Sound.ENTITY_ZOMBIE_ATTACK_IRON_DOOR, 1.0f, 1.0f);
-                            cancel();
-                            return;
-                        }
-
-                        ticks++;
-                    } catch (Exception e) {
-                        cancel();
+            final Location currentLoc = startLoc.clone();
+            final Vector velocity = direction.clone().multiply(speed);
+            int[] ticks = { 0 };
+            queue.schedule(1, 60, handle -> {
+                try {
+                    if (ticks[0] > 40 || currentLoc.getWorld() == null) {
+                        handle.cancel();
+                        return;
                     }
+
+                    currentLoc.add(velocity);
+
+                    for (Vector offset : bladeShape) {
+                        currentLoc.getWorld().spawnParticle(Particle.DUST,
+                                currentLoc.clone().add(offset), 1, 0, 0, 0, 0, bladeDust);
+                    }
+                    currentLoc.getWorld().spawnParticle(Particle.FALLING_OBSIDIAN_TEAR,
+                            currentLoc.clone().subtract(velocity.clone().multiply(0.5)), 3, 0.2, 0.2, 0.2, 0.05);
+
+                    for (Entity entity : currentLoc.getWorld().getNearbyEntities(currentLoc, 2.0, 2.0, 2.0)) {
+                        if (!(entity instanceof Player hitPlayer)) continue;
+                        if (Utils.hasCreativeGameMode(hitPlayer)) continue;
+                        if (hitPlayer.getUniqueId().equals(phantom.getUniqueId())) continue;
+
+                        Utils.damage(hitPlayer, damage, true);
+                        hitPlayer.addPotionEffect(new PotionEffect(PotionEffectType.WEAKNESS, weaknessDuration, amplifier));
+                        hitPlayer.getWorld().playSound(hitPlayer.getLocation(), Sound.ENTITY_PLAYER_ATTACK_SWEEP, 1.5f, 1.8f);
+                        hitPlayer.getWorld().spawnParticle(Particle.SWEEP_ATTACK,
+                                hitPlayer.getLocation().clone().add(0, 1, 0), 1, 0.5, 0.5, 0.5, 0);
+                        hitPlayer.getWorld().spawnParticle(Particle.GUST,
+                                hitPlayer.getLocation().clone().add(0, 1, 0), 2, 0.3, 0.3, 0.3, 0.1);
+                        handle.cancel();
+                        return;
+                    }
+
+                    if (currentLoc.getBlock().getType().isSolid()) {
+                        currentLoc.getWorld().spawnParticle(Particle.BLOCK, currentLoc, 15,
+                                0.3, 0.3, 0.3, 0, currentLoc.getBlock().getBlockData());
+                        currentLoc.getWorld().playSound(currentLoc, Sound.ENTITY_ZOMBIE_ATTACK_IRON_DOOR, 1.0f, 1.0f);
+                        handle.cancel();
+                        return;
+                    }
+
+                    ticks[0]++;
+                } catch (Exception e) {
+                    handle.cancel();
                 }
-            }.runTaskTimer(plugin, 0, 1);
+            });
 
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error shooting Wind Blade", e);

@@ -2,7 +2,6 @@ package org.nguyendevs.suddendeath.Features.world;
 
 import com.comphenix.protocol.PacketType;
 import com.comphenix.protocol.ProtocolLibrary;
-import com.comphenix.protocol.ProtocolManager;
 import com.comphenix.protocol.events.PacketContainer;
 import com.comphenix.protocol.wrappers.BlockPosition;
 import com.comphenix.protocol.wrappers.WrappedBlockData;
@@ -17,12 +16,13 @@ import org.bukkit.event.Listener;
 import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Hook.CustomFlag;
 import org.nguyendevs.suddendeath.Managers.EventManager.WorldStatus;
 import org.nguyendevs.suddendeath.SuddenDeath;
 import org.nguyendevs.suddendeath.Utils.Feature;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.schedule.TickDirector;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -51,14 +51,24 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             Material.DEEPSLATE, Material.BLACKSTONE, Material.COBBLED_DEEPSLATE
     };
 
+    private static final int[][] NEIGHBOR_OFFSETS = {
+            { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 }
+    };
+
     private final Map<UUID, MeteorTask> activeMeteors = new ConcurrentHashMap<>();
-    private final Map<BlockPosition, Set<UUID>> phantomBlockTracking = new ConcurrentHashMap<>();
+    private final Map<Long, Set<UUID>> phantomBlockTracking = new ConcurrentHashMap<>();
     private final List<CraterData> cratersToRecover = new ArrayList<>();
+    private final List<RecoveryTask> recoveryTasks = new ArrayList<>();
+    private static final int MAX_RECOVERY_BLOCKS = 65_536;
+    private static final int IMPACT_OPS_PER_TICK = 2_048;
+    private static final int[] POST_SWEEP_COLUMNS_PER_TICK = { 64, 128, 32 };
+    private boolean multiBlockSupported = true;
+    private int recoveryBlockCount;
     private int spawningTaskId = -1;
 
-    private static class CraterData {
+    private static final class CraterData {
         final Location center;
-        final Map<Location, Material> originalBlocks = new HashMap<>();
+        final Map<Long, Material> originalBlocks = new HashMap<>();
         final int radius;
         final long recoveryStartTime;
 
@@ -69,6 +79,25 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         }
     }
 
+    private record RecoveryTask(TickDirector.Registration registration, World world, CraterData crater) {
+    }
+
+    private static long packBlockPos(int x, int y, int z) {
+        return ((long) (x & 0x3FFFFFF) << 38) | ((long) (z & 0x3FFFFFF) << 12) | ((y + 64) & 0xFFF);
+    }
+
+    private static int unpackX(long key) {
+        return ((int) (key >> 38) << 6) >> 6;
+    }
+
+    private static int unpackZ(long key) {
+        return ((int) (key >> 12) & 0x3FFFFFF) << 6 >> 6;
+    }
+
+    private static int unpackY(long key) {
+        return (int) (key & 0xFFF) - 64;
+    }
+
     public MeteorRain(World world) {
         super(world, 20 * 10, WorldStatus.METEOR_RAIN);
         Bukkit.getPluginManager().registerEvents(this, SuddenDeath.getInstance());
@@ -76,8 +105,18 @@ public class MeteorRain extends WorldEventHandler implements Listener {
 
     @EventHandler
     public void onWorldUnload(WorldUnloadEvent e) {
-        if (e.getWorld().equals(getWorld()))
-            close();
+        World eventWorld = e.getWorld();
+        if (!eventWorld.equals(getWorld()))
+            return;
+        cancelRecoveryTasksFor(eventWorld);
+        cratersToRecover.removeIf(crater -> {
+            if (!eventWorld.equals(crater.center.getWorld()))
+                return false;
+            recoveryBlockCount -= crater.originalBlocks.size();
+            crater.originalBlocks.clear();
+            return true;
+        });
+        close();
     }
 
     @Override
@@ -134,23 +173,101 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         World world = getWorld();
         if (world == null)
             return;
+        if (phantomBlockTracking.isEmpty())
+            return;
         WrappedBlockData air = WrappedBlockData.createData(Material.AIR.createBlockData());
-        for (BlockPosition pos : phantomBlockTracking.keySet()) {
-            for (Player player : world.getPlayers()) {
-                sendBlockChange(player, pos, air);
+        PacketContainer packet = new PacketContainer(PacketType.Play.Server.BLOCK_CHANGE);
+        for (Player player : world.getPlayers()) {
+            for (Long packed : phantomBlockTracking.keySet()) {
+                sendBlockChange(player,
+                        new BlockPosition(unpackX(packed), unpackY(packed), unpackZ(packed)), air, packet);
             }
         }
         phantomBlockTracking.clear();
     }
 
-    private void sendBlockChange(Player player, BlockPosition pos, WrappedBlockData data) {
+    private void sendBlockChange(Player player, BlockPosition pos, WrappedBlockData data, PacketContainer packet) {
         try {
-            ProtocolManager pm = ProtocolLibrary.getProtocolManager();
-            PacketContainer packet = new PacketContainer(PacketType.Play.Server.BLOCK_CHANGE);
             packet.getBlockPositionModifier().write(0, pos);
             packet.getBlockData().write(0, data);
-            pm.sendServerPacket(player, packet, false);
+            ProtocolLibrary.getProtocolManager().sendServerPacket(player, packet, false);
         } catch (Exception ignored) {
+        }
+    }
+
+    private void sendBlockBatch(Player player, Map<Long, WrappedBlockData> updates) {
+        if (updates.isEmpty())
+            return;
+        if (!multiBlockSupported) {
+            sendBlockUpdatesIndividually(player, updates);
+            return;
+        }
+        try {
+            Map<Long, SectionUpdate> sections = new HashMap<>();
+            for (Map.Entry<Long, WrappedBlockData> entry : updates.entrySet()) {
+                long key = entry.getKey();
+                int x = unpackX(key);
+                int y = unpackY(key);
+                int z = unpackZ(key);
+                sections.computeIfAbsent(packBlockPos(x >> 4, y >> 4, z >> 4),
+                        ignored -> new SectionUpdate(x >> 4, y >> 4, z >> 4))
+                        .add(x & 15, y & 15, z & 15, entry.getValue());
+            }
+            for (SectionUpdate section : sections.values()) {
+                PacketContainer packet = new PacketContainer(PacketType.Play.Server.MULTI_BLOCK_CHANGE);
+                packet.getSectionPositions().write(0,
+                        new BlockPosition(section.sectionX << 4, section.sectionY << 4, section.sectionZ << 4));
+                packet.getShortArrays().write(0, section.trimmedPositions());
+                packet.getBlockDataArrays().write(0, section.trimmedData());
+                ProtocolLibrary.getProtocolManager().sendServerPacket(player, packet, false);
+            }
+        } catch (Throwable failure) {
+            multiBlockSupported = false;
+            SuddenDeath.getInstance().getLogger().log(Level.WARNING,
+                    "MULTI_BLOCK_CHANGE failed, falling back to per-block updates", failure);
+            sendBlockUpdatesIndividually(player, updates);
+        }
+    }
+
+    private void sendBlockUpdatesIndividually(Player player, Map<Long, WrappedBlockData> updates) {
+        PacketContainer packet = new PacketContainer(PacketType.Play.Server.BLOCK_CHANGE);
+        for (Map.Entry<Long, WrappedBlockData> entry : updates.entrySet()) {
+            long key = entry.getKey();
+            sendBlockChange(player,
+                    new BlockPosition(unpackX(key), unpackY(key), unpackZ(key)), entry.getValue(), packet);
+        }
+    }
+
+    private static final class SectionUpdate {
+        final int sectionX;
+        final int sectionY;
+        final int sectionZ;
+        private short[] positions = new short[16];
+        private WrappedBlockData[] data = new WrappedBlockData[16];
+        private int size;
+
+        SectionUpdate(int sectionX, int sectionY, int sectionZ) {
+            this.sectionX = sectionX;
+            this.sectionY = sectionY;
+            this.sectionZ = sectionZ;
+        }
+
+        void add(int relX, int relY, int relZ, WrappedBlockData blockData) {
+            if (size == positions.length) {
+                positions = Arrays.copyOf(positions, size * 2);
+                data = Arrays.copyOf(data, size * 2);
+            }
+            positions[size] = (short) ((relY << 8) | (relZ << 4) | relX);
+            data[size] = blockData;
+            size++;
+        }
+
+        short[] trimmedPositions() {
+            return size == positions.length ? positions : Arrays.copyOf(positions, size);
+        }
+
+        WrappedBlockData[] trimmedData() {
+            return size == data.length ? data : Arrays.copyOf(data, size);
         }
     }
 
@@ -200,6 +317,9 @@ public class MeteorRain extends WorldEventHandler implements Listener {
 
             Location targetLocation = playerLoc.clone().add(
                     (int) (Math.cos(angle) * distance), 0, (int) (Math.sin(angle) * distance));
+            if (!getWorld().isChunkLoaded(targetLocation.getBlockX() >> 4, targetLocation.getBlockZ() >> 4)) {
+                return;
+            }
             targetLocation.setY(getWorld().getHighestBlockYAt(targetLocation));
 
             if (isLocationProtected(targetLocation)) return;
@@ -230,7 +350,7 @@ public class MeteorRain extends WorldEventHandler implements Listener {
 
             MeteorTask meteorTask = new MeteorTask(startLocation, targetLocation, meteorSize, meteorId);
             activeMeteors.put(meteorId, meteorTask);
-            meteorTask.runTaskTimer(SuddenDeath.getInstance(), 0L, 1L);
+            meteorTask.start();
         } catch (Exception e) {
             SuddenDeath.getInstance().getLogger().log(Level.WARNING, "Error spawning meteor near player", e);
         }
@@ -260,8 +380,7 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         SPHERICAL, ARROW, IRREGULAR, TAILED, COMPLEX
     }
 
-    private class MeteorTask extends BukkitRunnable {
-        private final ProtocolManager pm = ProtocolLibrary.getProtocolManager();
+    private class MeteorTask {
         private final Location startLocation;
         private final Location targetLocation;
         private final int meteorSize;
@@ -269,12 +388,13 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         private final Vector flightDirection;
         private final MeteorShape meteorShape;
         private final double speed;
-        private final Map<UUID, Set<BlockPosition>> lastSentPerPlayer = new HashMap<>();
+        private final Map<UUID, Set<Long>> lastSentPerPlayer = new HashMap<>();
         private final List<MeteorVoxel> meteorVoxels;
-        private final Map<Location, Material> destroyedBlocksInFlight = new HashMap<>();
+        private final Map<Long, Material> destroyedBlocksInFlight = new HashMap<>();
         private final int MAX_TICKS = 20 * 40;
 
         private Location currentLocation;
+        private EffectQueue.EffectHandle taskHandle;
         private int tickCount = 0;
         private boolean hasImpacted = false;
 
@@ -341,56 +461,72 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             return MeteorShape.SPHERICAL;
         }
 
-        @Override
-        public void run() {
+        void start() {
+            EffectQueue queue = SuddenDeath.getInstance().getEffectQueue();
+            if (queue == null) {
+                SuddenDeath.getInstance().getLogger().warning(
+                        "EffectQueue unavailable; meteor flight cancelled");
+                activeMeteors.remove(meteorId);
+                return;
+            }
+            taskHandle = queue.schedule(1, MAX_TICKS + 40, this::tick);
+            if (taskHandle == null)
+                activeMeteors.remove(meteorId);
+        }
+
+        private void tick(EffectQueue.EffectHandle handle) {
             try {
-                if (hasImpacted || tickCount++ > MAX_TICKS) {
-                    if (!hasImpacted)
-                        impact(currentLocation.clone());
-                    cancel();
-                    return;
-                }
-
-                Location prev = currentLocation.clone();
-                Vector movement = flightDirection.clone().multiply(speed);
-                currentLocation.add(movement);
-
-                World w = currentLocation.getWorld();
-                if (w != null) {
-                    org.bukkit.util.RayTraceResult r = w.rayTraceBlocks(
-                            prev, movement.normalize(), movement.length(),
-                            FluidCollisionMode.NEVER, true);
-                    if (r != null && r.getHitPosition() != null) {
-                        Block hitBlock = r.getHitBlock();
-                        if (hitBlock != null && isSolidTerrain(hitBlock.getType())) {
-                            saveAndDestroyBlocksInPath(prev, currentLocation);
-                            hasImpacted = true;
-                            impact(new Location(w,
-                                    r.getHitPosition().getX(),
-                                    r.getHitPosition().getY(),
-                                    r.getHitPosition().getZ()));
-                            cancel();
-                            return;
-                        }
-                    }
-                    checkAndDestroyBlocksAlongPath();
-                }
-
-                createTrailEffect();
-                if (tickCount % 6 == 0)
-                    playMeteorFlightSound();
-                if (tickCount % 2 == 0)
-                    renderFakeMeteor();
-
-                if (currentLocation.getBlockY() <= getGroundLevel(currentLocation)) {
-                    saveAndDestroyBlocksInPath(prev, currentLocation);
-                    hasImpacted = true;
-                    impact(currentLocation.clone());
-                    cancel();
-                }
+                flightTick(handle);
             } catch (Exception e) {
                 SuddenDeath.getInstance().getLogger().log(Level.WARNING, "Error in meteor task", e);
-                cancel();
+                cancelFlight(handle);
+            }
+        }
+
+        private void flightTick(EffectQueue.EffectHandle handle) {
+            if (hasImpacted || tickCount++ > MAX_TICKS) {
+                if (!hasImpacted)
+                    impact(currentLocation.clone());
+                cancelFlight(handle);
+                return;
+            }
+
+            Location prev = currentLocation.clone();
+            Vector movement = flightDirection.clone().multiply(speed);
+            currentLocation.add(movement);
+
+            World w = currentLocation.getWorld();
+            if (w != null) {
+                org.bukkit.util.RayTraceResult r = w.rayTraceBlocks(
+                        prev, movement.normalize(), movement.length(),
+                        FluidCollisionMode.NEVER, true);
+                if (r != null && r.getHitPosition() != null) {
+                    Block hitBlock = r.getHitBlock();
+                    if (hitBlock != null && isSolidTerrain(hitBlock.getType())) {
+                        saveAndDestroyBlocksInPath(prev, currentLocation);
+                        hasImpacted = true;
+                        impact(new Location(w,
+                                r.getHitPosition().getX(),
+                                r.getHitPosition().getY(),
+                                r.getHitPosition().getZ()));
+                        cancelFlight(handle);
+                        return;
+                    }
+                }
+                checkAndDestroyBlocksAlongPath();
+            }
+
+            createTrailEffect();
+            if (tickCount % 6 == 0)
+                playMeteorFlightSound();
+            if (tickCount % 2 == 0)
+                renderFakeMeteor();
+
+            if (currentLocation.getBlockY() <= getGroundLevel(currentLocation)) {
+                saveAndDestroyBlocksInPath(prev, currentLocation);
+                hasImpacted = true;
+                impact(currentLocation.clone());
+                cancelFlight(handle);
             }
         }
 
@@ -400,24 +536,29 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                 return;
 
             int checkRadius = Math.max(2, meteorSize / 3);
-            double threshold = checkRadius * 0.7;
+            double thresholdSq = (checkRadius * 0.7) * (checkRadius * 0.7);
+            int baseX = currentLocation.getBlockX();
+            int baseY = currentLocation.getBlockY();
+            int baseZ = currentLocation.getBlockZ();
 
             for (int x = -checkRadius; x <= checkRadius; x++) {
                 for (int y = -checkRadius; y <= checkRadius; y++) {
                     for (int z = -checkRadius; z <= checkRadius; z++) {
-                        if (Math.sqrt(x * x + y * y + z * z) > threshold)
+                        if (x * x + y * y + z * z > thresholdSq)
                             continue;
-                        Location blockLoc = currentLocation.clone().add(x, y, z);
-                        if (isLocationProtected(blockLoc))
+                        Block block = world.getBlockAt(baseX + x, baseY + y, baseZ + z);
+                        Material type = block.getType();
+                        if (!isSolidTerrain(type) || type == Material.BEDROCK)
                             continue;
-                        Block block = world.getBlockAt(blockLoc);
-                        if (!isSolidTerrain(block.getType()) || block.getType() == Material.BEDROCK)
+                        if (isLocationProtected(block.getLocation()))
                             continue;
-                        if (destroyedBlocksInFlight.containsKey(blockLoc))
+                        long packed = packBlockPos(baseX + x, baseY + y, baseZ + z);
+                        if (destroyedBlocksInFlight.containsKey(packed))
                             continue;
 
-                        destroyedBlocksInFlight.put(blockLoc.clone(), block.getType());
-                        world.spawnParticle(Particle.BLOCK, blockLoc.clone().add(0.5, 0.5, 0.5),
+                        destroyedBlocksInFlight.put(packed, type);
+                        world.spawnParticle(Particle.BLOCK,
+                                new Location(world, baseX + x + 0.5, baseY + y + 0.5, baseZ + z + 0.5),
                                 3, 0.3, 0.3, 0.3, 0, block.getBlockData());
                         block.setType(Material.AIR, false);
                     }
@@ -435,26 +576,29 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             direction.normalize();
 
             int checkRadius = Math.max(2, meteorSize / 3);
-            double threshold = checkRadius * 0.7;
+            double thresholdSq = (checkRadius * 0.7) * (checkRadius * 0.7);
             int steps = (int) Math.ceil(distance);
 
             for (int step = 0; step < steps; step++) {
-                Location checkLoc = start.clone().add(direction.clone().multiply(step));
+                int centerX = (int) Math.floor(start.getX() + direction.getX() * step);
+                int centerY = (int) Math.floor(start.getY() + direction.getY() * step);
+                int centerZ = (int) Math.floor(start.getZ() + direction.getZ() * step);
                 for (int x = -checkRadius; x <= checkRadius; x++) {
                     for (int y = -checkRadius; y <= checkRadius; y++) {
                         for (int z = -checkRadius; z <= checkRadius; z++) {
-                            if (Math.sqrt(x * x + y * y + z * z) > threshold)
+                            if (x * x + y * y + z * z > thresholdSq)
                                 continue;
-                            Location blockLoc = checkLoc.clone().add(x, y, z);
-                            if (isLocationProtected(blockLoc))
+                            Block block = world.getBlockAt(centerX + x, centerY + y, centerZ + z);
+                            Material type = block.getType();
+                            if (!isSolidTerrain(type) || type == Material.BEDROCK)
                                 continue;
-                            Block block = world.getBlockAt(blockLoc);
-                            if (!isSolidTerrain(block.getType()) || block.getType() == Material.BEDROCK)
+                            if (isLocationProtected(block.getLocation()))
                                 continue;
-                            if (destroyedBlocksInFlight.containsKey(blockLoc))
+                            long packed = packBlockPos(centerX + x, centerY + y, centerZ + z);
+                            if (destroyedBlocksInFlight.containsKey(packed))
                                 continue;
 
-                            destroyedBlocksInFlight.put(blockLoc.clone(), block.getType());
+                            destroyedBlocksInFlight.put(packed, type);
                             block.setType(Material.AIR, false);
                         }
                     }
@@ -493,11 +637,14 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             if (world == null)
                 return;
 
-            Map<BlockPosition, WrappedBlockData> currentBlocks = new HashMap<>();
+            int baseX = currentLocation.getBlockX();
+            int baseY = currentLocation.getBlockY();
+            int baseZ = currentLocation.getBlockZ();
+            Map<Long, WrappedBlockData> currentBlocks = new HashMap<>(meteorVoxels.size() * 2);
             for (MeteorVoxel voxel : meteorVoxels) {
-                Location blockLoc = currentLocation.clone().add(voxel.offset);
-                currentBlocks.put(new BlockPosition(blockLoc.getBlockX(), blockLoc.getBlockY(), blockLoc.getBlockZ()),
-                        voxel.data);
+                currentBlocks.put(packBlockPos(baseX + voxel.offset.getBlockX(),
+                        baseY + voxel.offset.getBlockY(),
+                        baseZ + voxel.offset.getBlockZ()), voxel.data);
             }
 
             WrappedBlockData air = WrappedBlockData.createData(Material.AIR.createBlockData());
@@ -506,29 +653,34 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                 if (!inHorizontalRange(player, currentLocation))
                     continue;
 
-                Set<BlockPosition> lastSent = lastSentPerPlayer.computeIfAbsent(player.getUniqueId(),
-                        k -> new HashSet<>());
+                UUID playerId = player.getUniqueId();
+                Set<Long> lastSent = lastSentPerPlayer.computeIfAbsent(playerId, k -> new HashSet<>());
+                Map<Long, WrappedBlockData> updates = new HashMap<>();
 
-                for (BlockPosition oldPos : lastSent) {
-                    sendBlockChange(player, oldPos, air);
-                    removePhantomBlockTracking(oldPos, player.getUniqueId());
+                for (Long oldPos : lastSent) {
+                    if (!currentBlocks.containsKey(oldPos)) {
+                        updates.put(oldPos, air);
+                        removePhantomBlockTracking(oldPos, playerId);
+                    }
                 }
+                for (Map.Entry<Long, WrappedBlockData> entry : currentBlocks.entrySet()) {
+                    if (!lastSent.contains(entry.getKey())) {
+                        updates.put(entry.getKey(), entry.getValue());
+                        addPhantomBlockTracking(entry.getKey(), playerId);
+                    }
+                }
+
+                sendBlockBatch(player, updates);
                 lastSent.clear();
-
-                for (Map.Entry<BlockPosition, WrappedBlockData> entry : currentBlocks.entrySet()) {
-                    sendBlockChange(player, entry.getKey(), entry.getValue());
-                    addPhantomBlockTracking(entry.getKey(), player.getUniqueId());
-                }
-
                 lastSent.addAll(currentBlocks.keySet());
             }
         }
 
-        private void addPhantomBlockTracking(BlockPosition pos, UUID playerId) {
+        private void addPhantomBlockTracking(long pos, UUID playerId) {
             phantomBlockTracking.computeIfAbsent(pos, k -> new HashSet<>()).add(playerId);
         }
 
-        private void removePhantomBlockTracking(BlockPosition pos, UUID playerId) {
+        private void removePhantomBlockTracking(long pos, UUID playerId) {
             Set<UUID> players = phantomBlockTracking.get(pos);
             if (players == null)
                 return;
@@ -539,14 +691,16 @@ public class MeteorRain extends WorldEventHandler implements Listener {
 
         private void clearAllFakeBlocks() {
             WrappedBlockData air = WrappedBlockData.createData(Material.AIR.createBlockData());
-            for (Map.Entry<UUID, Set<BlockPosition>> entry : lastSentPerPlayer.entrySet()) {
+            for (Map.Entry<UUID, Set<Long>> entry : lastSentPerPlayer.entrySet()) {
                 Player player = Bukkit.getPlayer(entry.getKey());
                 if (player == null || !player.isOnline())
                     continue;
-                for (BlockPosition pos : entry.getValue()) {
-                    sendBlockChange(player, pos, air);
+                Map<Long, WrappedBlockData> updates = new HashMap<>();
+                for (Long pos : entry.getValue()) {
+                    updates.put(pos, air);
                     removePhantomBlockTracking(pos, entry.getKey());
                 }
+                sendBlockBatch(player, updates);
                 entry.getValue().clear();
             }
         }
@@ -652,7 +806,8 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             if (!createCrater) {
                 if (craterRecovery && !destroyedBlocksInFlight.isEmpty()) {
                     CraterData flightData = new CraterData(impactPoint, meteorSize);
-                    flightData.originalBlocks.putAll(destroyedBlocksInFlight);
+                    destroyedBlocksInFlight.forEach((packed, mat) -> recordOriginalBlock(flightData,
+                            unpackX(packed), unpackY(packed), unpackZ(packed), mat));
                     cratersToRecover.add(flightData);
                 }
                 return;
@@ -661,63 +816,52 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             CraterData craterData = craterRecovery ? new CraterData(impactPoint, meteorSize) : null;
 
             if (craterData != null) {
-                craterData.originalBlocks.putAll(destroyedBlocksInFlight);
+                destroyedBlocksInFlight.forEach((packed, mat) -> recordOriginalBlock(craterData,
+                        unpackX(packed), unpackY(packed), unpackZ(packed), mat));
             }
 
-            excavateCraterAlongFlightPath(impactPoint, craterData);
-
-            Bukkit.getScheduler().runTaskLater(SuddenDeath.getInstance(), () -> {
-                performPostCraterWork(impactPoint, craterData);
-                if (craterRecovery && craterData != null && !craterData.originalBlocks.isEmpty()) {
-                    cratersToRecover.add(craterData);
-                }
-            }, 80L);
+            EffectQueue queue = SuddenDeath.getInstance().getEffectQueue();
+            if (queue == null) {
+                SuddenDeath.getInstance().getLogger().warning(
+                        "EffectQueue unavailable; meteor crater excavation skipped");
+                return;
+            }
+            scheduleCraterExcavation(impactPoint, craterData, craterRecovery, queue);
         }
 
-        private void excavateCraterAlongFlightPath(Location impactPoint, CraterData craterData) {
-            World world = impactPoint.getWorld();
-            if (world == null)
-                return;
-
+        private void scheduleCraterExcavation(Location impactPoint, CraterData craterData, boolean craterRecovery,
+                EffectQueue queue) {
             int totalSpheres = meteorSize * 2 + 6;
             double maxRadius = meteorSize * 1.3;
-            if (craterData != null) {
-                preScanCraterVolume(impactPoint, totalSpheres, maxRadius, craterData);
-            }
+            int ttl = totalSpheres * 30 + 200;
+            int[] sphereIndex = { 0 };
+            boolean[] meteorPlaced = { false };
+            SphereScan[] scan = { null };
 
-            new BukkitRunnable() {
-                int sphereIndex = 0;
-                boolean meteorPlaced = false;
+            queue.schedule(1, ttl, handle -> {
+                World world = impactPoint.getWorld();
+                if (world == null) {
+                    handle.cancel();
+                    return;
+                }
 
-                @Override
-                public void run() {
-                    if (sphereIndex >= totalSpheres) {
-                        if (!meteorPlaced) {
-                            double depthRatio = 1.0;
-                            Location sphereCenter = computeSphereCenterAlongPath(impactPoint, sphereIndex - 1,
-                                    totalSpheres);
-                            double yaw = Math.atan2(-flightDirection.getX(), flightDirection.getZ());
-                            double pitch = Math.atan2(-flightDirection.getY(),
-                                    Math.sqrt(flightDirection.getX() * flightDirection.getX()
-                                            + flightDirection.getZ() * flightDirection.getZ()));
-                            placeMeteorCore(sphereCenter, yaw, pitch, craterData);
-                            meteorPlaced = true;
-                        }
-                        cancel();
-                        return;
-                    }
-
-                    for (int batch = 0; batch < 3 && sphereIndex < totalSpheres; batch++) {
-                        double depthRatio = (double) sphereIndex / totalSpheres;
-
+                int ops = 0;
+                while (ops < IMPACT_OPS_PER_TICK && sphereIndex[0] < totalSpheres) {
+                    if (scan[0] == null) {
+                        double depthRatio = (double) sphereIndex[0] / totalSpheres;
                         double currentRadius = maxRadius * Math.sqrt(1.0 - depthRatio * 0.75);
                         currentRadius = Math.max(1.5, currentRadius);
-
-                        Location sphereCenter = computeSphereCenterAlongPath(impactPoint, sphereIndex, totalSpheres);
-
-                        excavateSphere(world, sphereCenter, currentRadius, depthRatio, craterData);
-
-                        if (sphereIndex % 5 == 0) {
+                        Location sphereCenter = computeSphereCenterAlongPath(impactPoint, sphereIndex[0],
+                                totalSpheres);
+                        scan[0] = new SphereScan(world, sphereCenter, currentRadius, depthRatio);
+                    }
+                    ops += scan[0].process(craterData, IMPACT_OPS_PER_TICK - ops);
+                    if (scan[0].finished) {
+                        Location sphereCenter = scan[0].center;
+                        int finishedIndex = sphereIndex[0];
+                        sphereIndex[0]++;
+                        scan[0] = null;
+                        if (finishedIndex % 5 == 0) {
                             for (Player player : world.getPlayers()) {
                                 if (player.getLocation().distanceSquared(sphereCenter) <= 400) {
                                     player.playSound(sphereCenter, Sound.BLOCK_GRINDSTONE_USE,
@@ -725,72 +869,140 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                                 }
                             }
                         }
-
-                        sphereIndex++;
                     }
                 }
-            }.runTaskTimer(SuddenDeath.getInstance(), 2L, 1L);
+
+                if (sphereIndex[0] >= totalSpheres && !meteorPlaced[0]) {
+                    Location sphereCenter = computeSphereCenterAlongPath(impactPoint, totalSpheres - 1, totalSpheres);
+                    double yaw = Math.atan2(-flightDirection.getX(), flightDirection.getZ());
+                    double pitch = Math.atan2(-flightDirection.getY(),
+                            Math.sqrt(flightDirection.getX() * flightDirection.getX()
+                                    + flightDirection.getZ() * flightDirection.getZ()));
+                    placeMeteorCore(sphereCenter, yaw, pitch, craterData);
+                    meteorPlaced[0] = true;
+                }
+
+                if (sphereIndex[0] >= totalSpheres && meteorPlaced[0]) {
+                    handle.cancel();
+                    schedulePostCraterWork(impactPoint, craterData, craterRecovery, queue);
+                }
+            });
+        }
+
+        private final class SphereScan {
+            private final World world;
+            private final Location center;
+            private final double radius;
+            private final double depthRatio;
+            private final double radiusSq;
+            private final double recordRadiusSq;
+            private final double shellRadiusSq;
+            private final int r;
+            private final int baseX;
+            private final int baseY;
+            private final int baseZ;
+            private int x;
+            private int y;
+            private int z;
+            private int lastChunkX = Integer.MIN_VALUE;
+            private int lastChunkZ = Integer.MIN_VALUE;
+            private boolean lastChunkLoaded;
+            private boolean finished;
+
+            SphereScan(World world, Location center, double radius, double depthRatio) {
+                this.world = world;
+                this.center = center;
+                this.radius = radius;
+                this.depthRatio = depthRatio;
+                this.radiusSq = radius * radius;
+                double recordRadius = radius + 1.5;
+                this.recordRadiusSq = recordRadius * recordRadius;
+                double shellRadius = Math.max(0, radius - 1.5);
+                this.shellRadiusSq = shellRadius * shellRadius;
+                this.r = (int) Math.ceil(radius) + 1;
+                this.baseX = center.getBlockX();
+                this.baseY = center.getBlockY();
+                this.baseZ = center.getBlockZ();
+                this.x = -r;
+                this.y = -r;
+                this.z = -r;
+            }
+
+            int process(CraterData craterData, int maxOps) {
+                if (maxOps <= 0)
+                    return 0;
+                int ops = 0;
+                ThreadLocalRandom random = ThreadLocalRandom.current();
+                while (!finished && ops < maxOps) {
+                    int distanceSq = x * x + y * y + z * z;
+                    if (distanceSq <= recordRadiusSq) {
+                        ops++;
+                        int bx = baseX + x;
+                        int by = baseY + y;
+                        int bz = baseZ + z;
+                        if (isChunkLoadedAt(bx, bz)
+                                && !isLocationProtected(new Location(world, bx, by, bz))) {
+                            Block block = world.getBlockAt(bx, by, bz);
+                            Material type = block.getType();
+                            if (distanceSq > radiusSq) {
+                                if (type != Material.AIR && type != Material.CAVE_AIR
+                                        && type != Material.VOID_AIR && type != Material.BEDROCK) {
+                                    recordOriginalBlock(craterData, bx, by, bz, type);
+                                }
+                            } else if (type != Material.BEDROCK) {
+                                if (distanceSq < shellRadiusSq) {
+                                    if (type != Material.AIR && type != Material.CAVE_AIR
+                                            && type != Material.VOID_AIR) {
+                                        recordOriginalBlock(craterData, bx, by, bz, type);
+                                        if (type.isSolid() && random.nextDouble() < 0.15) {
+                                            world.spawnParticle(Particle.BLOCK,
+                                                    new Location(world, bx + 0.5, by + 0.5, bz + 0.5),
+                                                    2, 0.2, 0.2, 0.2, 0, type.createBlockData());
+                                        }
+                                        block.setType(Material.AIR, false);
+                                    }
+                                } else if (type.isSolid() || type == Material.WATER || type == Material.LAVA) {
+                                    recordOriginalBlock(craterData, bx, by, bz, type);
+                                    double scorchedChance = 0.55 + depthRatio * 0.3;
+                                    if (random.nextDouble() < scorchedChance) {
+                                        block.setType(selectWallMaterial(random, depthRatio,
+                                                Math.sqrt(distanceSq), radius), false);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    z++;
+                    if (z > r) {
+                        z = -r;
+                        y++;
+                        if (y > r) {
+                            y = -r;
+                            x++;
+                            if (x > r) {
+                                finished = true;
+                            }
+                        }
+                    }
+                }
+                return ops;
+            }
+
+            private boolean isChunkLoadedAt(int bx, int bz) {
+                int cx = bx >> 4;
+                int cz = bz >> 4;
+                if (cx != lastChunkX || cz != lastChunkZ) {
+                    lastChunkX = cx;
+                    lastChunkZ = cz;
+                    lastChunkLoaded = world.isChunkLoaded(cx, cz);
+                }
+                return lastChunkLoaded;
+            }
         }
 
         private Location computeSphereCenterAlongPath(Location impactPoint, int index, int totalSpheres) {
             double stepDistance = 0.85;
             return impactPoint.clone().add(flightDirection.clone().multiply(index * stepDistance));
-        }
-
-        private void excavateSphere(World world, Location center, double radius, double depthRatio,
-                CraterData craterData) {
-            ThreadLocalRandom random = ThreadLocalRandom.current();
-            int r = (int) Math.ceil(radius) + 1;
-            double shellThickness = 1.5;
-
-            for (int x = -r; x <= r; x++) {
-                for (int y = -r; y <= r; y++) {
-                    for (int z = -r; z <= r; z++) {
-                        double dist = Math.sqrt(x * x + y * y + z * z);
-
-                        if (dist > radius)
-                            continue;
-
-                        Location blockLoc = center.clone().add(x, y, z);
-                        if (isLocationProtected(blockLoc))
-                            continue;
-                        Block block = world.getBlockAt(blockLoc);
-                        Material type = block.getType();
-
-                        if (type == Material.BEDROCK)
-                            continue;
-
-                        boolean isShell = dist >= (radius - shellThickness);
-                        boolean isCore = !isShell;
-
-                        if (isCore) {
-                            if (type != Material.AIR && type != Material.CAVE_AIR && type != Material.VOID_AIR) {
-                                if (craterData != null)
-                                    craterData.originalBlocks.putIfAbsent(blockLoc.clone(), type);
-
-                                if (type.isSolid() && random.nextDouble() < 0.15) {
-                                    world.spawnParticle(Particle.BLOCK, blockLoc.clone().add(0.5, 0.5, 0.5),
-                                            2, 0.2, 0.2, 0.2, 0, type.createBlockData());
-                                }
-                                block.setType(Material.AIR, false);
-                            }
-                        } else {
-                            if (!type.isSolid() && type != Material.WATER && type != Material.LAVA)
-                                continue;
-
-                            if (craterData != null)
-                                craterData.originalBlocks.putIfAbsent(blockLoc.clone(), type);
-
-                            double scorchedChance = 0.55 + depthRatio * 0.3;
-                            if (random.nextDouble() >= scorchedChance)
-                                continue;
-
-                            Material wallMaterial = selectWallMaterial(random, depthRatio, dist, radius);
-                            block.setType(wallMaterial, false);
-                        }
-                    }
-                }
-            }
         }
 
         private Material selectWallMaterial(ThreadLocalRandom random, double depthRatio, double dist, double radius) {
@@ -823,39 +1035,6 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                 if (roll < 0.7)
                     return Material.DEEPSLATE;
                 return METEOR_CRUST_MATERIALS[random.nextInt(METEOR_CRUST_MATERIALS.length)];
-            }
-        }
-
-        private void preScanCraterVolume(Location impactPoint, int totalSpheres, double maxRadius,
-                CraterData craterData) {
-            World world = impactPoint.getWorld();
-            if (world == null)
-                return;
-
-            for (int i = 0; i < totalSpheres; i++) {
-                double depthRatio = (double) i / totalSpheres;
-                double currentRadius = maxRadius * Math.sqrt(1.0 - depthRatio * 0.75);
-                currentRadius = Math.max(1.5, currentRadius);
-                Location sphereCenter = computeSphereCenterAlongPath(impactPoint, i, totalSpheres);
-
-                int r = (int) Math.ceil(currentRadius) + 1;
-                for (int x = -r; x <= r; x++) {
-                    for (int y = -r; y <= r; y++) {
-                        for (int z = -r; z <= r; z++) {
-                            if (Math.sqrt(x * x + y * y + z * z) > currentRadius + 1.5)
-                                continue;
-                            Location blockLoc = sphereCenter.clone().add(x, y, z);
-                            if (isLocationProtected(blockLoc))
-                                continue;
-                            Block block = world.getBlockAt(blockLoc);
-                            Material type = block.getType();
-                            if (type != Material.AIR && type != Material.CAVE_AIR
-                                    && type != Material.VOID_AIR && type != Material.BEDROCK) {
-                                craterData.originalBlocks.putIfAbsent(blockLoc.clone(), type);
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -894,7 +1073,8 @@ public class MeteorRain extends WorldEventHandler implements Listener {
 
                         block.setType(crustMaterial, false);
                         if (craterData != null)
-                            craterData.originalBlocks.remove(blockLoc);
+                            forgetOriginalBlock(craterData,
+                                    blockLoc.getBlockX(), blockLoc.getBlockY(), blockLoc.getBlockZ());
                     }
                 }
             }
@@ -917,176 +1097,234 @@ public class MeteorRain extends WorldEventHandler implements Listener {
                 block.setType(random.nextDouble() < 0.4 ? selectOreMaterial()
                         : METEOR_MATERIALS[random.nextInt(METEOR_MATERIALS.length)], false);
                 if (craterData != null)
-                    craterData.originalBlocks.remove(blockLoc);
+                    forgetOriginalBlock(craterData,
+                            blockLoc.getBlockX(), blockLoc.getBlockY(), blockLoc.getBlockZ());
             }
 
             world.spawnParticle(Particle.END_ROD, center, 10, 0.8, 0.8, 0.8, 0.01);
             world.spawnParticle(Particle.FLAME, center, 8, 0.6, 0.6, 0.6, 0.03);
         }
 
-        private void performPostCraterWork(Location impactPoint, CraterData craterData) {
-            World world = impactPoint.getWorld();
-            if (world == null)
-                return;
-
-            clearVegetationAndFloatingObjects(impactPoint);
-            createScorchedSurface(impactPoint, craterData);
-            cleanupFloatingBlocks(impactPoint);
-        }
-
-        private void clearVegetationAndFloatingObjects(Location center) {
-            World world = center.getWorld();
-            int radius = Math.max(6, meteorSize + 4);
-            int craterDepth = meteorSize * 2 + 8;
-
-            for (int x = -radius; x <= radius; x++) {
-                for (int y = -craterDepth; y <= radius; y++) {
-                    for (int z = -radius; z <= radius; z++) {
-                        if (Math.sqrt(x * x + z * z) > radius)
-                            continue;
-                        Location blockLoc = center.clone().add(x, y, z);
-                        if (isLocationProtected(blockLoc))
-                            continue;
-                        Block block = world.getBlockAt(blockLoc);
-                        Material type = block.getType();
-
-                        boolean shouldClear = isVegetation(type)
-                                || type == Material.FIRE || type == Material.SOUL_FIRE
-                                || type.name().contains("TORCH") || type.name().contains("SIGN")
-                                || type.name().contains("BANNER")
-                                || type == Material.SNOW || type == Material.POWDER_SNOW;
-
-                        if (shouldClear) {
-                            block.setType(Material.AIR, false);
-                        }
+        private void schedulePostCraterWork(Location impactPoint, CraterData craterData, boolean craterRecovery,
+                EffectQueue queue) {
+            PostSweep[] sweep = { new PostSweep(impactPoint, craterData) };
+            queue.schedule(1, 600, handle -> {
+                if (sweep[0].run()) {
+                    handle.cancel();
+                    if (craterRecovery && craterData != null && !craterData.originalBlocks.isEmpty()) {
+                        cratersToRecover.add(craterData);
                     }
                 }
-            }
+            });
         }
 
-        private void createScorchedSurface(Location center, CraterData craterData) {
-            World world = center.getWorld();
-            ThreadLocalRandom random = ThreadLocalRandom.current();
-            int outerRadius = Math.max(4, (int) (meteorSize * 1.4));
+        private final class PostSweep {
+            private final Location center;
+            private final CraterData craterData;
+            private final ThreadLocalRandom random = ThreadLocalRandom.current();
+            private int phase;
+            private int cursor;
+            private int radius;
+            private int side;
+            private int chunkX = Integer.MIN_VALUE;
+            private int chunkZ = Integer.MIN_VALUE;
+            private boolean chunkLoaded;
 
-            for (int x = -outerRadius; x <= outerRadius; x++) {
-                for (int z = -outerRadius; z <= outerRadius; z++) {
-                    double distance = Math.sqrt(x * x + z * z);
-                    if (distance > outerRadius)
-                        continue;
+            PostSweep(Location center, CraterData craterData) {
+                this.center = center;
+                this.craterData = craterData;
+                initPhase(0);
+            }
 
-                    double chance = 0.7 * (1.0 - distance / outerRadius);
-                    if (random.nextDouble() >= chance)
-                        continue;
+            private void initPhase(int newPhase) {
+                phase = newPhase;
+                cursor = 0;
+                switch (newPhase) {
+                    case 0 -> radius = Math.max(6, meteorSize + 4);
+                    case 1 -> radius = Math.max(4, (int) (meteorSize * 1.4));
+                    default -> radius = (int) (meteorSize * 1.4) + 2;
+                }
+                side = radius * 2 + 1;
+            }
 
-                    int groundY = world.getHighestBlockYAt(center.getBlockX() + x, center.getBlockZ() + z);
-                    for (int dy = 0; dy >= -2; dy--) {
-                        Location blockLoc = new Location(world, center.getBlockX() + x, groundY + dy,
-                                center.getBlockZ() + z);
-                        if (isLocationProtected(blockLoc))
+            boolean run() {
+                World world = center.getWorld();
+                if (world == null)
+                    return true;
+                while (phase < 3) {
+                    int processed = 0;
+                    int limit = POST_SWEEP_COLUMNS_PER_TICK[phase];
+                    int total = side * side;
+                    while (processed < limit && cursor < total) {
+                        int gx = cursor % side - radius;
+                        int gz = cursor / side - radius;
+                        cursor++;
+                        if (gx * gx + gz * gz > radius * radius)
                             continue;
-                        Block block = world.getBlockAt(blockLoc);
-                        Material type = block.getType();
-
-                        if (!type.isSolid() || type == Material.BEDROCK)
-                            continue;
-                        if (craterData != null)
-                            craterData.originalBlocks.putIfAbsent(blockLoc.clone(), type);
-
-                        if (random.nextDouble() >= (dy == 0 ? 0.7 : 0.35))
-                            continue;
-
-                        double roll = random.nextDouble();
-                        Material scorchedMat;
-                        if (distance <= outerRadius * 0.4) {
-                            if (roll < 0.25)
-                                scorchedMat = Material.MAGMA_BLOCK;
-                            else if (roll < 0.5)
-                                scorchedMat = Material.BLACKSTONE;
-                            else
-                                scorchedMat = Material.DEEPSLATE;
-                        } else if (distance <= outerRadius * 0.7) {
-                            if (roll < 0.12)
-                                scorchedMat = Material.MAGMA_BLOCK;
-                            else if (roll < 0.35)
-                                scorchedMat = Material.DEEPSLATE;
-                            else
-                                scorchedMat = Material.COBBLESTONE;
+                        processed++;
+                        switch (phase) {
+                            case 0 -> clearVegetationColumn(world, gx, gz);
+                            case 1 -> scorchColumn(world, gx, gz);
+                            default -> cleanupFloatingColumn(world, gx, gz);
+                        }
+                    }
+                    if (cursor >= total) {
+                        if (phase == 2) {
+                            phase = 3;
                         } else {
-                            scorchedMat = roll < 0.7 ? Material.COBBLESTONE : Material.DEEPSLATE;
+                            initPhase(phase + 1);
                         }
-                        block.setType(scorchedMat, false);
-                    }
-
-                    if (distance <= outerRadius * 0.6 && random.nextDouble() < 0.1) {
-                        int groundY2 = world.getHighestBlockYAt(center.getBlockX() + x, center.getBlockZ() + z);
-                        Location fireLoc = new Location(world, center.getBlockX() + x, groundY2 + 1,
-                                center.getBlockZ() + z);
-                        if (isLocationProtected(fireLoc))
-                            continue;
-                        Block fireBlock = world.getBlockAt(fireLoc);
-                        Block below = world.getBlockAt(center.getBlockX() + x, groundY2, center.getBlockZ() + z);
-
-                        if (fireBlock.getType().isAir() && below.getType().isSolid()) {
-                            fireBlock.setType(Material.FIRE, false);
-                            int burnTime = 150 + random.nextInt(350);
-                            Bukkit.getScheduler().runTaskLater(SuddenDeath.getInstance(), () -> {
-                                if (fireBlock.getType() != Material.FIRE)
-                                    return;
-                                if (!world.getBlockAt(fireBlock.getLocation().subtract(0, 1, 0)).getType().isSolid()) {
-                                    fireBlock.setType(Material.AIR, false);
-                                    return;
-                                }
-                                if (random.nextDouble() >= 0.5)
-                                    fireBlock.setType(Material.AIR, false);
-                            }, burnTime);
-                        }
+                    } else {
+                        break;
                     }
                 }
+                return phase >= 3;
             }
-        }
 
-        private void cleanupFloatingBlocks(Location center) {
-            World world = center.getWorld();
-            if (world == null)
-                return;
+            private boolean isChunkLoadedCached(World world, int bx, int bz) {
+                int cx = bx >> 4;
+                int cz = bz >> 4;
+                if (cx != chunkX || cz != chunkZ) {
+                    chunkX = cx;
+                    chunkZ = cz;
+                    chunkLoaded = world.isChunkLoaded(cx, cz);
+                }
+                return chunkLoaded;
+            }
 
-            int scanRadius = (int) (meteorSize * 1.4) + 2;
-            int scanDepth = meteorSize * 2 + 10;
+            private boolean neighborChunksLoaded(World world, int bx, int bz) {
+                int localX = bx & 15;
+                int localZ = bz & 15;
+                if (localX > 0 && localX < 15 && localZ > 0 && localZ < 15)
+                    return true;
+                int cx = bx >> 4;
+                int cz = bz >> 4;
+                if ((localX == 0 && !world.isChunkLoaded(cx - 1, cz))
+                        || (localX == 15 && !world.isChunkLoaded(cx + 1, cz))
+                        || (localZ == 0 && !world.isChunkLoaded(cx, cz - 1))
+                        || (localZ == 15 && !world.isChunkLoaded(cx, cz + 1)))
+                    return false;
+                return true;
+            }
 
-            for (int x = -scanRadius; x <= scanRadius; x++) {
+            private void clearVegetationColumn(World world, int gx, int gz) {
+                int bx = center.getBlockX() + gx;
+                int bz = center.getBlockZ() + gz;
+                if (!isChunkLoadedCached(world, bx, bz))
+                    return;
+                int craterDepth = meteorSize * 2 + 8;
+                for (int y = -craterDepth; y <= radius; y++) {
+                    int by = center.getBlockY() + y;
+                    Block block = world.getBlockAt(bx, by, bz);
+                    Material type = block.getType();
+                    boolean shouldClear = isVegetation(type)
+                            || type == Material.FIRE || type == Material.SOUL_FIRE
+                            || type.name().contains("TORCH") || type.name().contains("SIGN")
+                            || type.name().contains("BANNER")
+                            || type == Material.SNOW || type == Material.POWDER_SNOW;
+                    if (!shouldClear)
+                        continue;
+                    if (isLocationProtected(new Location(world, bx, by, bz)))
+                        continue;
+                    block.setType(Material.AIR, false);
+                }
+            }
+
+            private void scorchColumn(World world, int gx, int gz) {
+                double distance = Math.sqrt(gx * gx + gz * gz);
+                double chance = 0.7 * (1.0 - distance / radius);
+                if (random.nextDouble() >= chance)
+                    return;
+                int bx = center.getBlockX() + gx;
+                int bz = center.getBlockZ() + gz;
+                if (!isChunkLoadedCached(world, bx, bz))
+                    return;
+                int groundY = world.getHighestBlockYAt(bx, bz);
+                for (int dy = 0; dy >= -2; dy--) {
+                    int by = groundY + dy;
+                    Block block = world.getBlockAt(bx, by, bz);
+                    Material type = block.getType();
+                    if (!type.isSolid() || type == Material.BEDROCK)
+                        continue;
+                    if (isLocationProtected(new Location(world, bx, by, bz)))
+                        continue;
+                    if (craterData != null)
+                        recordOriginalBlock(craterData, bx, by, bz, type);
+                    if (random.nextDouble() >= (dy == 0 ? 0.7 : 0.35))
+                        continue;
+                    double roll = random.nextDouble();
+                    Material scorchedMat;
+                    if (distance <= radius * 0.4) {
+                        if (roll < 0.25)
+                            scorchedMat = Material.MAGMA_BLOCK;
+                        else if (roll < 0.5)
+                            scorchedMat = Material.BLACKSTONE;
+                        else
+                            scorchedMat = Material.DEEPSLATE;
+                    } else if (distance <= radius * 0.7) {
+                        if (roll < 0.12)
+                            scorchedMat = Material.MAGMA_BLOCK;
+                        else if (roll < 0.35)
+                            scorchedMat = Material.DEEPSLATE;
+                        else
+                            scorchedMat = Material.COBBLESTONE;
+                    } else {
+                        scorchedMat = roll < 0.7 ? Material.COBBLESTONE : Material.DEEPSLATE;
+                    }
+                    block.setType(scorchedMat, false);
+                }
+
+                if (distance <= radius * 0.6 && random.nextDouble() < 0.1) {
+                    int fireY = world.getHighestBlockYAt(bx, bz);
+                    Location fireLoc = new Location(world, bx, fireY + 1, bz);
+                    if (isLocationProtected(fireLoc))
+                        return;
+                    Block fireBlock = world.getBlockAt(fireLoc);
+                    Block below = world.getBlockAt(bx, fireY, bz);
+                    if (!fireBlock.getType().isAir() || !below.getType().isSolid())
+                        return;
+                    fireBlock.setType(Material.FIRE, false);
+                    int burnTime = 150 + random.nextInt(350);
+                    Bukkit.getScheduler().runTaskLater(SuddenDeath.getInstance(), () -> {
+                        if (fireBlock.getType() != Material.FIRE)
+                            return;
+                        if (!world.getBlockAt(fireBlock.getLocation().subtract(0, 1, 0)).getType().isSolid()) {
+                            fireBlock.setType(Material.AIR, false);
+                            return;
+                        }
+                        if (random.nextDouble() >= 0.5)
+                            fireBlock.setType(Material.AIR, false);
+                    }, burnTime);
+                }
+            }
+
+            private void cleanupFloatingColumn(World world, int gx, int gz) {
+                int bx = center.getBlockX() + gx;
+                int bz = center.getBlockZ() + gz;
+                if (!isChunkLoadedCached(world, bx, bz))
+                    return;
+                int scanDepth = meteorSize * 2 + 10;
                 for (int y = -scanDepth; y <= 2; y++) {
-                    for (int z = -scanRadius; z <= scanRadius; z++) {
-                        if (Math.sqrt(x * x + z * z) > scanRadius)
-                            continue;
-
-                        Location blockLoc = center.clone().add(x, y, z);
-                        if (isLocationProtected(blockLoc))
-                            continue;
-                        Block block = world.getBlockAt(blockLoc);
-                        Material type = block.getType();
-
-                        if (!type.isSolid() || type == Material.BEDROCK)
-                            continue;
-                        if (isMeteorMaterial(type))
-                            continue;
-
-                        int airNeighbors = 0;
-                        int[][] offsets = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 },
-                                { 0, 0, -1 } };
-                        for (int[] off : offsets) {
-                            Material neighbor = world.getBlockAt(
-                                    blockLoc.getBlockX() + off[0],
-                                    blockLoc.getBlockY() + off[1],
-                                    blockLoc.getBlockZ() + off[2]).getType();
-                            if (neighbor == Material.AIR || neighbor == Material.CAVE_AIR) {
-                                airNeighbors++;
-                            }
+                    int by = center.getBlockY() + y;
+                    Block block = world.getBlockAt(bx, by, bz);
+                    Material type = block.getType();
+                    if (!type.isSolid() || type == Material.BEDROCK)
+                        continue;
+                    if (isMeteorMaterial(type))
+                        continue;
+                    if (isLocationProtected(new Location(world, bx, by, bz)))
+                        continue;
+                    if (!neighborChunksLoaded(world, bx, bz))
+                        continue;
+                    int airNeighbors = 0;
+                    for (int[] off : NEIGHBOR_OFFSETS) {
+                        Material neighbor = world.getBlockAt(bx + off[0], by + off[1], bz + off[2]).getType();
+                        if (neighbor == Material.AIR || neighbor == Material.CAVE_AIR) {
+                            airNeighbors++;
                         }
-
-                        if (airNeighbors >= 5) {
-                            block.setType(Material.AIR, false);
-                        }
+                    }
+                    if (airNeighbors >= 5) {
+                        block.setType(Material.AIR, false);
                     }
                 }
             }
@@ -1129,14 +1367,23 @@ public class MeteorRain extends WorldEventHandler implements Listener {
             return Material.COAL_ORE;
         }
 
-        @Override
-        public void cancel() {
-            super.cancel();
+        void cancel() {
+            if (taskHandle != null)
+                taskHandle.cancel();
+            cleanupAfterFlight();
+        }
+
+        private void cancelFlight(EffectQueue.EffectHandle handle) {
+            handle.cancel();
+            cleanupAfterFlight();
+        }
+
+        private void cleanupAfterFlight() {
             try {
                 clearAllFakeBlocks();
             } catch (Exception ignored) {
             }
-            activeMeteors.remove(this.meteorId);
+            activeMeteors.remove(meteorId);
         }
 
         private List<MeteorVoxel> generateMeteorVoxels(int size, UUID seed, MeteorShape shape) {
@@ -1303,7 +1550,27 @@ public class MeteorRain extends WorldEventHandler implements Listener {
         }
     }
 
+    private void recordOriginalBlock(CraterData data, int x, int y, int z, Material material) {
+        if (data == null || recoveryBlockCount >= MAX_RECOVERY_BLOCKS)
+            return;
+        if (data.originalBlocks.putIfAbsent(packBlockPos(x, y, z), material) == null) {
+            recoveryBlockCount++;
+        }
+    }
+
+    private void forgetOriginalBlock(CraterData data, int x, int y, int z) {
+        if (data == null)
+            return;
+        if (data.originalBlocks.remove(packBlockPos(x, y, z)) != null) {
+            recoveryBlockCount--;
+        }
+    }
+
     private void startCraterRecoveryProcess() {
+        if (!SuddenDeath.getInstance().isEnabled()) {
+            cratersToRecover.clear();
+            return;
+        }
         List<CraterData> cratersToProcess = new ArrayList<>(cratersToRecover);
         cratersToRecover.clear();
         for (CraterData craterData : cratersToProcess) {
@@ -1314,49 +1581,58 @@ public class MeteorRain extends WorldEventHandler implements Listener {
     }
 
     private void scheduleCraterRecovery(CraterData craterData) {
-        if (craterData.originalBlocks.isEmpty())
+        World world = craterData.center.getWorld();
+        if (world == null || craterData.originalBlocks.isEmpty())
             return;
 
-        int totalBlocks = craterData.originalBlocks.size();
-        int blocksPerTick = Math.max(1, Math.min(3, totalBlocks / 300));
+        List<Long> keys = new ArrayList<>(craterData.originalBlocks.keySet());
+        keys.sort(Comparator.comparingInt(MeteorRain::unpackY));
+        int blocksPerRun = Math.max(1, Math.min(32, keys.size() / 600));
+        int[] cursor = { 0 };
+        TickDirector.Registration[] self = new TickDirector.Registration[1];
 
-        List<Map.Entry<Location, Material>> blockList = new ArrayList<>(craterData.originalBlocks.entrySet());
-        blockList.sort(Comparator.comparingInt(e -> e.getKey().getBlockY()));
-
-        ThreadLocalRandom random = ThreadLocalRandom.current();
-
-        new BukkitRunnable() {
-            int currentIndex = 0;
-
-            @Override
-            public void run() {
-                if (currentIndex >= blockList.size()) {
-                    cancel();
-                    return;
-                }
-
-                int endIndex = Math.min(currentIndex + Math.max(1, blocksPerTick + random.nextInt(-1, 2)),
-                        blockList.size());
-                for (int i = currentIndex; i < endIndex; i++) {
-                    Map.Entry<Location, Material> entry = blockList.get(i);
-                    Location loc = entry.getKey();
-                    Block block = loc.getBlock();
-                    Material original = entry.getValue();
-
-                    if (block.getType() != original && !isValuableOre(block.getType())) {
-                        block.setType(original, false);
-                        if (random.nextDouble() < 0.1) {
-                            World world = loc.getWorld();
-                            if (world != null) {
-                                world.spawnParticle(Particle.BLOCK, loc.clone().add(0.5, 0.5, 0.5),
+        self[0] = SuddenDeath.getInstance().getTickDirector()
+                .every(20, ThreadLocalRandom.current().nextInt(0, 20), () -> {
+                    ThreadLocalRandom random = ThreadLocalRandom.current();
+                    int end = Math.min(cursor[0] + Math.max(1, blocksPerRun + random.nextInt(-1, 2)), keys.size());
+                    for (int i = cursor[0]; i < end; i++) {
+                        long key = keys.get(i);
+                        int x = unpackX(key);
+                        int y = unpackY(key);
+                        int z = unpackZ(key);
+                        if (!world.isChunkLoaded(x >> 4, z >> 4))
+                            continue;
+                        Material original = craterData.originalBlocks.get(key);
+                        Block block = world.getBlockAt(x, y, z);
+                        if (block.getType() != original && !isValuableOre(block.getType())) {
+                            block.setType(original, false);
+                            if (random.nextDouble() < 0.1) {
+                                world.spawnParticle(Particle.BLOCK,
+                                        new Location(world, x + 0.5, y + 0.5, z + 0.5),
                                         1, 0.2, 0.2, 0.2, 0, original.createBlockData());
                             }
                         }
                     }
-                }
-                currentIndex = endIndex;
-            }
-        }.runTaskTimer(SuddenDeath.getInstance(), 200L, 15L + random.nextInt(10));
+                    cursor[0] = Math.max(cursor[0], end);
+                    if (cursor[0] >= keys.size()) {
+                        recoveryBlockCount -= craterData.originalBlocks.size();
+                        craterData.originalBlocks.clear();
+                        self[0].unregister();
+                        recoveryTasks.removeIf(task -> task.registration() == self[0]);
+                    }
+                });
+        recoveryTasks.add(new RecoveryTask(self[0], world, craterData));
+    }
+
+    private void cancelRecoveryTasksFor(World world) {
+        recoveryTasks.removeIf(task -> {
+            if (!task.world().equals(world))
+                return false;
+            task.registration().unregister();
+            recoveryBlockCount -= task.crater().originalBlocks.size();
+            task.crater().originalBlocks.clear();
+            return true;
+        });
     }
 
     private boolean isValuableOre(Material material) {

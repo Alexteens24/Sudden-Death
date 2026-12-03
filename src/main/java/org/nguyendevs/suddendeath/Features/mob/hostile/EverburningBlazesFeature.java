@@ -1,17 +1,20 @@
 package org.nguyendevs.suddendeath.Features.mob.hostile;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Blaze;
 import org.bukkit.entity.Entity;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.logging.Level;
 
@@ -24,23 +27,25 @@ public class EverburningBlazesFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : org.bukkit.Bukkit.getWorlds()) {
-                        if (!Feature.EVERBURNING_BLAZES.isEnabled(world)) continue;
-                        for (Blaze blaze : world.getEntitiesByClass(Blaze.class)) {
-                            if (blaze.getTarget() instanceof Player) {
-                                applyEverburning(blaze);
-                            }
-                        }
+        registerTicker(60, this::everburningLoop);
+    }
+
+    private void everburningLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.EVERBURNING_BLAZES.isEnabled(world)) continue;
+                registry.forEach(EntityType.BLAZE, world, entity -> {
+                    Blaze blaze = (Blaze) entity;
+                    if (blaze.getTarget() instanceof Player) {
+                        applyEverburning(blaze);
                     }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in EverburningBlazes task", e);
-                }
+                });
             }
-        }.runTaskTimer(plugin, 0L, 60L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in EverburningBlazes task", e);
+        }
     }
 
     private void applyEverburning(Blaze blaze) {

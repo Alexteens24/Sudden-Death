@@ -2,17 +2,19 @@ package org.nguyendevs.suddendeath.Features.mob.hostile;
 
 import org.bukkit.*;
 import org.bukkit.entity.CaveSpider;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Spider;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.NoInteractItemEntity;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.logging.Level;
 
@@ -31,37 +33,40 @@ public class SpiderFeatures extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : org.bukkit.Bukkit.getWorlds()) {
-                        if (!Feature.ANGRY_SPIDERS.isEnabled(world) && !Feature.LEAPING_SPIDERS.isEnabled(world)) continue;
-                        for (Spider spider : world.getEntitiesByClass(Spider.class)) {
-                            if (spider.getTarget() instanceof Player) loop3s_spider(spider);
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Spider loop task", e);
-                }
-            }
-        }.runTaskTimer(plugin, 0L, 40L));
+        registerTicker(40, this::spiderLoop);
+        registerTicker(40, this::caveSpiderLoop);
+    }
 
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : org.bukkit.Bukkit.getWorlds()) {
-                        if (!Feature.SPIDER_WEB.isEnabled(world)) continue;
-                        for (CaveSpider caveSpider : world.getEntitiesByClass(CaveSpider.class)) {
-                            if (caveSpider.getTarget() instanceof Player) applyCaveSpiderWeb(caveSpider);
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Cave Spider Web task", e);
-                }
+    private void spiderLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.ANGRY_SPIDERS.isEnabled(world) && !Feature.LEAPING_SPIDERS.isEnabled(world)) continue;
+                registry.forEach(EntityType.SPIDER, world, entity -> {
+                    Spider spider = (Spider) entity;
+                    if (spider.getTarget() instanceof Player) loop3s_spider(spider);
+                });
             }
-        }.runTaskTimer(plugin, 0L, 40L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Spider loop task", e);
+        }
+    }
+
+    private void caveSpiderLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.SPIDER_WEB.isEnabled(world)) continue;
+                registry.forEach(EntityType.CAVE_SPIDER, world, entity -> {
+                    CaveSpider caveSpider = (CaveSpider) entity;
+                    if (caveSpider.getTarget() instanceof Player) applyCaveSpiderWeb(caveSpider);
+                });
+            }
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Cave Spider Web task", e);
+        }
     }
 
     private void loop3s_spider(Spider spider) {
@@ -131,31 +136,32 @@ public class SpiderFeatures extends AbstractFeature {
     }
 
     private void shootContinuousWebs(CaveSpider spider, Player target, int totalAmount) {
-        new BukkitRunnable() {
-            int shotsFired = 0;
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            return;
+        }
 
-            @Override
-            public void run() {
-                if (shotsFired >= totalAmount || spider.isDead() || !target.isOnline()) {
-                    cancel();
-                    return;
-                }
-                try {
-                    spider.getWorld().playSound(spider.getLocation(), Sound.ENTITY_SPIDER_AMBIENT, 1, 0);
-                    shootWebProjectile(spider.getLocation().add(0, 1, 0), target, 1.0, item -> item.getEntity().getNearbyEntities(1, 1, 1).stream()
-                            .filter(e -> e instanceof Player)
-                            .map(e -> (Player) e)
-                            .findFirst()
-                            .ifPresent(hitPlayer -> {
-                                item.close();
-                                placeCobwebsAroundPlayer(hitPlayer, 1);
-                                shotsFired++;
-                            }));
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error shooting continuous web", e);
-                }
+        int[] shotsFired = { 0 };
+        queue.schedule(3, totalAmount * 3 + 60, handle -> {
+            if (shotsFired[0] >= totalAmount || spider.isDead() || !target.isOnline()) {
+                handle.cancel();
+                return;
             }
-        }.runTaskTimer(plugin, 0, 3);
+            try {
+                spider.getWorld().playSound(spider.getLocation(), Sound.ENTITY_SPIDER_AMBIENT, 1, 0);
+                shootWebProjectile(spider.getLocation().add(0, 1, 0), target, 1.0, item -> item.getEntity().getNearbyEntities(1, 1, 1).stream()
+                        .filter(e -> e instanceof Player)
+                        .map(e -> (Player) e)
+                        .findFirst()
+                        .ifPresent(hitPlayer -> {
+                            item.close();
+                            placeCobwebsAroundPlayer(hitPlayer, 1);
+                            shotsFired[0]++;
+                        }));
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING, "Error shooting continuous web", e);
+            }
+        });
     }
 
     @FunctionalInterface
@@ -168,27 +174,31 @@ public class SpiderFeatures extends AbstractFeature {
         item.getEntity().setVelocity(
                 target.getLocation().add(0, 1, 0).subtract(origin).toVector().normalize().multiply(speed));
 
-        new BukkitRunnable() {
-            int ti = 0;
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            item.close();
+            return;
+        }
 
-            @Override
-            public void run() {
-                try {
-                    ti++;
-                    if (ti > 60 || item.getEntity().isDead()) {
-                        item.close();
-                        cancel();
-                        return;
-                    }
-                    item.getEntity().getWorld().spawnParticle(Particle.CRIT, item.getEntity().getLocation(), 0);
-                    onTick.onTick(item);
-                    if (item.getEntity().isDead()) cancel();
-                } catch (Exception e) {
+        int[] ti = { 0 };
+        queue.schedule(1, 80, handle -> {
+            try {
+                ti[0]++;
+                if (ti[0] > 60 || item.getEntity().isDead()) {
                     item.close();
-                    cancel();
+                    handle.cancel();
+                    return;
                 }
+                item.getEntity().getWorld().spawnParticle(Particle.CRIT, item.getEntity().getLocation(), 0);
+                onTick.onTick(item);
+                if (item.getEntity().isDead()) {
+                    handle.cancel();
+                }
+            } catch (Exception e) {
+                item.close();
+                handle.cancel();
             }
-        }.runTaskTimer(plugin, 0, 1);
+        });
     }
 
     private void placeCobwebsAroundPlayer(Player player, int amount) {

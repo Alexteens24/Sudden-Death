@@ -5,6 +5,7 @@ import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.entity.Entity;
 import org.nguyendevs.suddendeath.SuddenDeath;
+import org.nguyendevs.suddendeath.core.settings.SettingsService;
 import org.nguyendevs.suddendeath.Features.world.*;
 import org.nguyendevs.suddendeath.Player.Modifier;
 import org.nguyendevs.suddendeath.Player.Modifier.Type;
@@ -826,15 +827,32 @@ public enum Feature {
 	}
 
 	public boolean getBoolean(String path) {
+		SettingsService settings = settings();
+		if (settings != null && settings.isLoaded()) {
+			return settings.getBoolean(this, path);
+		}
 		return getConfigFile().getConfig().getBoolean(path, false);
 	}
 
 	public double getDouble(String path) {
+		SettingsService settings = settings();
+		if (settings != null && settings.isLoaded()) {
+			return settings.getDouble(this, path);
+		}
 		return getConfigFile().getConfig().getDouble(path, 0.0);
 	}
 
 	public String getString(String path) {
+		SettingsService settings = settings();
+		if (settings != null && settings.isLoaded()) {
+			return settings.getString(this, path);
+		}
 		return getConfigFile().getConfig().getString(path, "");
+	}
+
+	private static SettingsService settings() {
+		SuddenDeath instance = SuddenDeath.getInstance();
+		return instance != null ? instance.getSettingsService() : null;
 	}
 
 	public List<Modifier> getModifiers() {
@@ -857,13 +875,20 @@ public enum Feature {
 	}
 
 	public boolean isEnabled(World world) {
+		SettingsService settings = settings();
+		if (settings != null && settings.isLoaded()) {
+			return settings.isEnabled(this, world);
+		}
 		try {
 			List<String> enabledWorlds = SuddenDeath.getInstance().getConfigManager().getMainConfig().getConfig()
 					.getStringList(path);
-			return enabledWorlds.contains(world.getName());
+			return world != null && enabledWorlds.contains(world.getName());
 		} catch (Exception e) {
-			SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-					"Error while checking feature " + name + " the world " + world.getName(), e);
+			SuddenDeath instance = SuddenDeath.getInstance();
+			if (instance != null) {
+				instance.getLogger().log(Level.WARNING,
+						"Error while checking feature " + name + " the world " + (world != null ? world.getName() : "null"), e);
+			}
 			return false;
 		}
 	}

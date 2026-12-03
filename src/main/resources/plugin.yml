@@ -1,9 +1,9 @@
 name: SuddenDeath
-version: 2.3.2
+version: '${version}'
 main: org.nguyendevs.suddendeath.SuddenDeath
 depend: [ProtocolLib]
 softdepend: [WorldGuard, SkinsRestorer, Lands, SuperiorSkyblock2, GriefPrevention, SimpleClaimSystem, xclaim]
-api-version: 1.21
+api-version: '1.21.11'
 commands:
   sds:
     description: Shows your current status (bleeding, ...).

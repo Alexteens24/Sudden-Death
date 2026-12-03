@@ -59,32 +59,34 @@ public class StatEditor implements Listener {
         }
         Player player = event.getPlayer();
         event.setCancelled(true);
-        try {
-            player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1.0f, 1.0f);
-            String message = event.getMessage().trim();
+        String message = event.getMessage().trim();
+        Bukkit.getScheduler().runTask(SuddenDeath.getInstance(), () -> {
+            try {
+                player.playSound(player.getLocation(), Sound.UI_BUTTON_CLICK, 1.0f, 1.0f);
 
-            if (message.equalsIgnoreCase(CANCEL_COMMAND)) {
-                handleCancel(player);
-                return;
+                if (message.equalsIgnoreCase(CANCEL_COMMAND)) {
+                    handleCancel(player);
+                    return;
+                }
+                switch (stat.getType()) {
+                    case STRING:
+                        handleStringInput(player, message);
+                        break;
+                    case DOUBLE:
+                        handleDoubleInput(player, message);
+                        break;
+                    case POTION_EFFECTS:
+                        handlePotionEffectInput(player, message);
+                        break;
+                    default:
+                        player.sendMessage(Utils.color(PREFIX + " &cUnsupported stat type: " + stat.getType()));
+                }
+            } catch (Exception e) {
+                SuddenDeath.getInstance().getLogger().log(Level.WARNING,
+                        "Error handling AsyncPlayerChatEvent for player: " + player.getName(), e);
+                player.sendMessage(Utils.color(PREFIX + " &cAn error occurred while processing your input."));
             }
-            switch (stat.getType()) {
-                case STRING:
-                    handleStringInput(player, message);
-                    break;
-                case DOUBLE:
-                    handleDoubleInput(player, message);
-                    break;
-                case POTION_EFFECTS:
-                    handlePotionEffectInput(player, message);
-                    break;
-                default:
-                    player.sendMessage(Utils.color(PREFIX + " &cUnsupported stat type: " + stat.getType()));
-            }
-        } catch (Exception e) {
-            SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-                    "Error handling AsyncPlayerChatEvent for player: " + player.getName(), e);
-            player.sendMessage(Utils.color(PREFIX + " &cAn error occurred while processing your input."));
-        }
+        });
     }
 
     private void handleCancel(Player player) {

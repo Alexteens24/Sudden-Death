@@ -5,11 +5,11 @@ import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.player.PlayerMoveEvent;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Player.PlayerData;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
 
 import java.util.logging.Level;
 
@@ -46,24 +46,25 @@ public class ElectricityShockFeature extends AbstractFeature {
         world.spawnParticle(Particle.FIREWORK, loc, 24, 0, 0, 0, 0.15);
         Utils.damage(player, Feature.ELECTRICITY_SHOCK.getDouble("damage"), true);
 
-        new BukkitRunnable() {
-            int ticksPassed = 0;
+        EffectQueue queue = plugin.getEffectQueue();
+        if (queue == null) {
+            return;
+        }
 
-            @Override
-            public void run() {
-                try {
-                    if (ticksPassed++ > 15) {
-                        cancel();
-                        return;
-                    }
-                    player.playHurtAnimation(0.001f);
-                    player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_HURT, 1.0f, 1.2f);
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in ElectricityShockFeature task", e);
-                    cancel();
+        int[] ticksPassed = { 0 };
+        queue.schedule(2, 40, handle -> {
+            try {
+                if (ticksPassed[0]++ > 15) {
+                    handle.cancel();
+                    return;
                 }
+                player.playHurtAnimation(0.001f);
+                player.playSound(player.getLocation(), Sound.ENTITY_PLAYER_HURT, 1.0f, 1.2f);
+            } catch (Exception e) {
+                plugin.getLogger().log(Level.WARNING, "Error in ElectricityShockFeature task", e);
+                handle.cancel();
             }
-        }.runTaskTimer(plugin, 0, 2);
+        });
     }
 
     private boolean isPoweredRedstoneBlock(Block block) {

@@ -8,11 +8,11 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.entity.EntityDamageEvent;
 import org.bukkit.event.weather.LightningStrikeEvent;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.nguyendevs.suddendeath.Hook.CustomFlag;
 import org.nguyendevs.suddendeath.Managers.EventManager.WorldStatus;
 import org.nguyendevs.suddendeath.SuddenDeath;
 import org.nguyendevs.suddendeath.Utils.Feature;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
 
 import java.util.logging.Level;
 
@@ -92,8 +92,10 @@ public class Thunderstorm extends WorldEventHandler {
 				Location playerLoc = player.getLocation();
 				double offsetX = getRandom().nextDouble() * 10 - 5;
 				double offsetZ = getRandom().nextDouble() * 10 - 5;
-				Location strikeLoc = getWorld().getHighestBlockAt(playerLoc.clone().add(offsetX, 0, offsetZ)).getLocation();
-				new LightningEffectTask(strikeLoc).runTaskTimer(SuddenDeath.getInstance(), 0, 1);
+				Location strikeTarget = playerLoc.clone().add(offsetX, 0, offsetZ);
+				if (!getWorld().isChunkLoaded(strikeTarget.getBlockX() >> 4, strikeTarget.getBlockZ() >> 4)) continue;
+				Location strikeLoc = getWorld().getHighestBlockAt(strikeTarget).getLocation();
+				startLightningEffect(strikeLoc);
 			}
 		} catch (Exception e) {
 			SuddenDeath.getInstance().getLogger().log(Level.SEVERE,
@@ -101,40 +103,32 @@ public class Thunderstorm extends WorldEventHandler {
 		}
 	}
 
-	private static class LightningEffectTask extends BukkitRunnable {
-		private final Location strikeLocation;
-		private double angle = 0;
-
-		LightningEffectTask(Location strikeLocation) {
-			this.strikeLocation = strikeLocation.clone();
+	private void startLightningEffect(Location strikeLocation) {
+		EffectQueue queue = SuddenDeath.getInstance().getEffectQueue();
+		if (queue == null) {
+			return;
 		}
+		Location origin = strikeLocation.clone();
+		double[] angle = { 0 };
+		queue.schedule(1, 60, handle -> {
+			angle[0] += Math.PI / 16;
+			Location effectLoc = origin.clone()
+					.add(PARTICLE_OFFSET + Math.cos(angle[0]), 1, PARTICLE_OFFSET + Math.sin(angle[0]));
 
-		@Override
-		public void run() {
-			try {
-				angle += Math.PI / 16;
-				Location effectLoc = strikeLocation.clone()
-						.add(PARTICLE_OFFSET + Math.cos(angle), 1, PARTICLE_OFFSET + Math.sin(angle));
-
-				World world = effectLoc.getWorld();
-				if (world == null) {
-					cancel();
-					return;
-				}
-
-				world.spawnParticle(Particle.SMOKE, effectLoc, 0, 0, 0, 0, 0);
-				world.spawnParticle(Particle.FIREWORK, effectLoc, 0, 0, 0, 0, 0);
-				world.playSound(effectLoc, Sound.BLOCK_GLASS_BREAK, 2, 2);
-
-				if (angle > Math.PI * 2) {
-					world.strikeLightning(strikeLocation);
-					cancel();
-				}
-			} catch (Exception e) {
-				SuddenDeath.getInstance().getLogger().log(Level.WARNING,
-						"Error in lightning effect task at location: " + strikeLocation, e);
-				cancel();
+			World effectWorld = effectLoc.getWorld();
+			if (effectWorld == null) {
+				handle.cancel();
+				return;
 			}
-		}
+
+			effectWorld.spawnParticle(Particle.SMOKE, effectLoc, 0, 0, 0, 0, 0);
+			effectWorld.spawnParticle(Particle.FIREWORK, effectLoc, 0, 0, 0, 0, 0);
+			effectWorld.playSound(effectLoc, Sound.BLOCK_GLASS_BREAK, 2, 2);
+
+			if (angle[0] > Math.PI * 2) {
+				effectWorld.strikeLightning(origin.clone());
+				handle.cancel();
+			}
+		});
 	}
 }

@@ -23,7 +23,7 @@ public class QuickMobsFeature extends AbstractFeature {
         if (!Feature.QUICK_MOBS.isEnabled(monster)) return;
 
         try {
-            AttributeInstance movementSpeed = monster.getAttribute(Attribute.GENERIC_MOVEMENT_SPEED);
+            AttributeInstance movementSpeed = monster.getAttribute(Attribute.MOVEMENT_SPEED);
             if (movementSpeed != null) {
                 double multiplier = 1 + Feature.QUICK_MOBS.getDouble(
                         "additional-ms-percent." + monster.getType().name()) / 100.0;

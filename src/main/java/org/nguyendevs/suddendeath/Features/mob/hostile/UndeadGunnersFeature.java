@@ -5,12 +5,14 @@ import org.bukkit.Location;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.World;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Zombie;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.Objects;
 import java.util.logging.Level;
@@ -19,6 +21,10 @@ public class UndeadGunnersFeature extends AbstractFeature {
 
     private static final double TICK_INTERVAL = 0.5;
     private static final int MAX_TICKS = 20;
+    private static final EntityType[] ZOMBIE_TYPES = {
+            EntityType.ZOMBIE, EntityType.HUSK, EntityType.DROWNED,
+            EntityType.ZOMBIE_VILLAGER, EntityType.ZOMBIFIED_PIGLIN
+    };
 
     @Override
     public String getName() {
@@ -27,23 +33,27 @@ public class UndeadGunnersFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        registerTask(new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : Bukkit.getWorlds()) {
-                        if (!Feature.UNDEAD_GUNNERS.isEnabled(world)) continue;
-                        for (Zombie zombie : world.getEntitiesByClass(Zombie.class)) {
-                            if (zombie.getTarget() instanceof Player && isUndeadGunner(zombie)) {
-                                shootRocket(zombie);
-                            }
+        registerTicker(60, this::gunnerLoop);
+    }
+
+    private void gunnerLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.UNDEAD_GUNNERS.isEnabled(world)) continue;
+                for (EntityType type : ZOMBIE_TYPES) {
+                    registry.forEach(type, world, entity -> {
+                        Zombie zombie = (Zombie) entity;
+                        if (zombie.getTarget() instanceof Player && isUndeadGunner(zombie)) {
+                            shootRocket(zombie);
                         }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Undead Gunners loop", e);
+                    });
                 }
             }
-        }.runTaskTimer(plugin, 20L, 60L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Undead Gunners loop", e);
+        }
     }
 
     private boolean isUndeadGunner(Zombie zombie) {
@@ -65,33 +75,36 @@ public class UndeadGunnersFeature extends AbstractFeature {
                     .normalize().multiply(TICK_INTERVAL);
             Location loc = zombie.getEyeLocation().clone();
 
-            new BukkitRunnable() {
-                double ticks = 0;
+            EffectQueue queue = plugin.getEffectQueue();
+            if (queue == null) {
+                return;
+            }
 
-                @Override
-                public void run() {
-                    try {
-                        for (int j = 0; j < 2; j++) {
-                            ticks += TICK_INTERVAL;
-                            loc.add(direction);
-                            loc.getWorld().spawnParticle(Particle.CLOUD, loc, 4, 0.1, 0.1, 0.1, 0);
-                            for (Player player : zombie.getWorld().getPlayers()) {
-                                if (loc.distanceSquared(player.getLocation().add(0, 1, 0)) < 2.3 * 2.3) {
-                                    loc.getWorld().spawnParticle(Particle.EXPLOSION, loc, 0);
-                                    loc.getWorld().playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 1.0f);
-                                    player.damage(damage);
-                                    if (blockDmg > 0) zombie.getWorld().createExplosion(loc, (float) blockDmg);
-                                    cancel();
-                                    return;
-                                }
+            double[] ticks = { 0 };
+            queue.schedule(1, MAX_TICKS + 20, handle -> {
+                try {
+                    for (int j = 0; j < 2; j++) {
+                        ticks[0] += TICK_INTERVAL;
+                        loc.add(direction);
+                        loc.getWorld().spawnParticle(Particle.CLOUD, loc, 4, 0.1, 0.1, 0.1, 0);
+                        for (Player player : zombie.getWorld().getPlayers()) {
+                            if (loc.distanceSquared(player.getLocation().add(0, 1, 0)) < 2.3 * 2.3) {
+                                loc.getWorld().spawnParticle(Particle.EXPLOSION, loc, 0);
+                                loc.getWorld().playSound(loc, Sound.ENTITY_GENERIC_EXPLODE, 1.0f, 1.0f);
+                                player.damage(damage);
+                                if (blockDmg > 0) zombie.getWorld().createExplosion(loc, (float) blockDmg);
+                                handle.cancel();
+                                return;
                             }
                         }
-                        if (ticks > MAX_TICKS) cancel();
-                    } catch (Exception e) {
-                        cancel();
                     }
+                    if (ticks[0] > MAX_TICKS) {
+                        handle.cancel();
+                    }
+                } catch (Exception e) {
+                    handle.cancel();
                 }
-            }.runTaskTimer(plugin, 0L, 1L);
+            });
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error in Zombie loop", e);
         }

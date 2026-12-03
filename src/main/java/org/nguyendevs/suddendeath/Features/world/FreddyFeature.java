@@ -38,9 +38,9 @@ public class FreddyFeature extends AbstractFeature {
             freddy.customName(net.kyori.adventure.text.Component.text("Freddy"));
             freddy.setCustomNameVisible(true);
 
-            setAttribute(freddy, Attribute.GENERIC_MAX_HEALTH, 1.75);
-            setAttribute(freddy, Attribute.GENERIC_MOVEMENT_SPEED, 1.35);
-            setAttribute(freddy, Attribute.GENERIC_ATTACK_DAMAGE, 1.35);
+            setAttribute(freddy, Attribute.MAX_HEALTH, 1.75);
+            setAttribute(freddy, Attribute.MOVEMENT_SPEED, 1.35);
+            setAttribute(freddy, Attribute.ATTACK_DAMAGE, 1.35);
 
             freddy.setTarget(player);
             player.sendMessage(Utils.color(Utils.msg("prefix") + " " + Utils.msg("freddy-summoned")));

@@ -6,13 +6,15 @@ import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Drowned;
+import org.bukkit.entity.EntityType;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.Pose;
-import org.bukkit.scheduler.BukkitRunnable;
 import org.bukkit.util.Vector;
 import org.nguyendevs.suddendeath.Features.base.AbstractFeature;
 import org.nguyendevs.suddendeath.Utils.Feature;
 import org.nguyendevs.suddendeath.Utils.Utils;
+import org.nguyendevs.suddendeath.core.schedule.EffectQueue;
+import org.nguyendevs.suddendeath.core.track.EntityRegistry;
 
 import java.util.logging.Level;
 
@@ -25,22 +27,23 @@ public class TridentWrathFeature extends AbstractFeature {
 
     @Override
     protected void onEnable() {
-        BukkitRunnable drownedLoop = new BukkitRunnable() {
-            @Override
-            public void run() {
-                try {
-                    for (World world : Bukkit.getWorlds()) {
-                        if (!Feature.TRIDENT_WRATH.isEnabled(world)) continue;
-                        for (Drowned drowned : world.getEntitiesByClass(Drowned.class)) {
-                            if (drowned.getTarget() instanceof Player) applyTridentWrath(drowned);
-                        }
-                    }
-                } catch (Exception e) {
-                    plugin.getLogger().log(Level.WARNING, "Error in Drowned loop task", e);
-                }
+        registerTicker(100, this::drownedLoop);
+    }
+
+    private void drownedLoop() {
+        try {
+            EntityRegistry registry = plugin.getEntityRegistry();
+            if (registry == null) return;
+            for (World world : Bukkit.getWorlds()) {
+                if (!Feature.TRIDENT_WRATH.isEnabled(world)) continue;
+                registry.forEach(EntityType.DROWNED, world, entity -> {
+                    Drowned drowned = (Drowned) entity;
+                    if (drowned.getTarget() instanceof Player) applyTridentWrath(drowned);
+                });
             }
-        };
-        registerTask(drownedLoop.runTaskTimer(plugin, 0L, 100L));
+        } catch (Exception e) {
+            plugin.getLogger().log(Level.WARNING, "Error in Drowned loop task", e);
+        }
     }
 
     private void applyTridentWrath(Drowned drowned) {
@@ -59,47 +62,49 @@ public class TridentWrathFeature extends AbstractFeature {
             drowned.getWorld().playSound(drowned.getLocation(), Sound.ITEM_TRIDENT_RIPTIDE_3, 1.0f, 1.0f);
             drowned.setPose(Pose.SPIN_ATTACK);
 
-            new BukkitRunnable() {
-                int ticks = 0;
-                final Vector direction = target.getLocation().add(0, 1, 0)
-                        .subtract(drowned.getLocation()).toVector().normalize();
+            EffectQueue queue = plugin.getEffectQueue();
+            if (queue == null) {
+                drowned.setPose(Pose.STANDING);
+                return;
+            }
 
-                @Override
-                public void run() {
-                    try {
-                        if (ticks >= duration || !drowned.isValid() || !target.isOnline() || drowned.isDead()) {
-                            drowned.setPose(Pose.STANDING);
-                            cancel();
-                            return;
-                        }
-
-                        Vector velocity = direction.clone().multiply(speed);
-                        drowned.setVelocity(velocity);
-
-                        drowned.getWorld().spawnParticle(Particle.BUBBLE_COLUMN_UP,
-                                drowned.getLocation().add(0, 0.5, 0), 5, 0.3, 0.3, 0.3, 0.1);
-
-                        if (drowned.getPose() != Pose.SPIN_ATTACK) drowned.setPose(Pose.SPIN_ATTACK);
-
-                        if (drowned.getLocation().distanceSquared(target.getLocation()) < 2.5) {
-                            if (!Utils.hasCreativeGameMode(target)) {
-                                Utils.damage(target, Feature.TRIDENT_WRATH.getDouble("damage"), true);
-                                target.getWorld().playSound(target.getLocation(), Sound.ENTITY_PLAYER_HURT_DROWN, 1.0f, 1.0f);
-                                target.getWorld().spawnParticle(Particle.SPLASH,
-                                        target.getLocation().add(0, 1, 0), 30, 0.5, 0.5, 0.5, 0.1);
-                            }
-                            drowned.setPose(Pose.STANDING);
-                            cancel();
-                            return;
-                        }
-
-                        ticks++;
-                    } catch (Exception e) {
+            final Vector direction = target.getLocation().add(0, 1, 0)
+                    .subtract(drowned.getLocation()).toVector().normalize();
+            int[] ticks = { 0 };
+            queue.schedule(1, duration + 40, handle -> {
+                try {
+                    if (ticks[0] >= duration || !drowned.isValid() || !target.isOnline() || drowned.isDead()) {
                         drowned.setPose(Pose.STANDING);
-                        cancel();
+                        handle.cancel();
+                        return;
                     }
+
+                    Vector velocity = direction.clone().multiply(speed);
+                    drowned.setVelocity(velocity);
+
+                    drowned.getWorld().spawnParticle(Particle.BUBBLE_COLUMN_UP,
+                            drowned.getLocation().add(0, 0.5, 0), 5, 0.3, 0.3, 0.3, 0.1);
+
+                    if (drowned.getPose() != Pose.SPIN_ATTACK) drowned.setPose(Pose.SPIN_ATTACK);
+
+                    if (drowned.getLocation().distanceSquared(target.getLocation()) < 2.5) {
+                        if (!Utils.hasCreativeGameMode(target)) {
+                            Utils.damage(target, Feature.TRIDENT_WRATH.getDouble("damage"), true);
+                            target.getWorld().playSound(target.getLocation(), Sound.ENTITY_PLAYER_HURT_DROWN, 1.0f, 1.0f);
+                            target.getWorld().spawnParticle(Particle.SPLASH,
+                                    target.getLocation().add(0, 1, 0), 30, 0.5, 0.5, 0.5, 0.1);
+                        }
+                        drowned.setPose(Pose.STANDING);
+                        handle.cancel();
+                        return;
+                    }
+
+                    ticks[0]++;
+                } catch (Exception e) {
+                    drowned.setPose(Pose.STANDING);
+                    handle.cancel();
                 }
-            }.runTaskTimer(plugin, 0, 1);
+            });
 
         } catch (Exception e) {
             plugin.getLogger().log(Level.WARNING, "Error applying Trident Wrath", e);

@@ -23,7 +23,7 @@ public class ForceOfUndeadFeature extends AbstractFeature {
         if (!Feature.FORCE_OF_THE_UNDEAD.isEnabled(monster)) return;
 
         try {
-            AttributeInstance attackDamage = monster.getAttribute(Attribute.GENERIC_ATTACK_DAMAGE);
+            AttributeInstance attackDamage = monster.getAttribute(Attribute.ATTACK_DAMAGE);
             if (attackDamage != null) {
                 double multiplier = 1 + Feature.FORCE_OF_THE_UNDEAD.getDouble(
                         "additional-ad-percent." + monster.getType().name()) / 100.0;
